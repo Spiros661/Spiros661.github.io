@@ -1,145 +1,51 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Spiridon Spiliopoulos</title>
-<meta name="description" content="Spiridon Spiliopoulos, Computer Science student at the University of Adelaide.">
-<script>document.documentElement.classList.add('js');</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/devicons/devicon@v2.16.0/devicon.min.css">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' x2='1'%3E%3Cstop offset='0' stop-color='%234f8cff'/%3E%3Cstop offset='1' stop-color='%235eead4'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='url(%23g)'/%3E%3Ctext x='16' y='23' font-family='Arial Black,Arial' font-size='18' font-weight='900' text-anchor='middle' fill='%230a0c16'%3ES%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css">
-</head>
-<body>
-<div class="progress" id="progress" aria-hidden="true"></div>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>%SITE_TITLE%</title>
+    <meta name="description" content="%SITE_DESCRIPTION%" />
+    <meta name="theme-color" content="%SITE_BG%" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="canonical" href="%SITE_URL%" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="%SITE_TITLE%" />
+    <meta property="og:description" content="%SITE_DESCRIPTION%" />
+    <meta property="og:url" content="%SITE_URL%" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+    />
+    <script>
+      document.documentElement.classList.add('js');
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header" id="site-header"></header>
 
-<header class="hero" id="top">
-  <div class="glow a" aria-hidden="true"></div>
-  <div class="glow b" aria-hidden="true"></div>
-  <div class="spot" aria-hidden="true"></div>
+    <main id="main" tabindex="-1">
+      <section class="hero" id="top" aria-labelledby="hero-name">
+        <div class="hero__sticky">
+          <canvas class="hero__canvas" aria-hidden="true"></canvas>
+          <div class="hero__overlay" id="hero-overlay"></div>
+        </div>
+      </section>
 
-  <p class="pre">Hello, I'm</p>
-  <h1><span class="word"><span>Spiridon</span></span> <span class="word"><span>Spiliopoulos</span></span></h1>
-  <div class="tag">Computer Science student · University of Adelaide</div>
-  <div class="cta">
-    <button class="pill solid" type="button" data-resume>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg>
-      View resume
-    </button>
-    <a class="pill ghost" href="#contact">Get in touch</a>
-  </div>
-  <a class="scroll-hint" href="#about"><span>SCROLL</span><span class="line" aria-hidden="true"></span></a>
-</header>
+      <section class="section intro" id="about" aria-labelledby="about-title"></section>
+      <section class="section projects" id="projects" aria-labelledby="projects-title"></section>
+      <section class="section cp" id="cp" aria-labelledby="cp-title"></section>
+      <section class="section education" id="education" aria-labelledby="education-title"></section>
+    </main>
 
-<section id="about">
-  <span class="eyebrow reveal">01 · About</span>
-  <h2 class="c-mint reveal">About Me<span class="bar" aria-hidden="true"></span></h2>
-  <p class="lead reveal">I'm <strong>Spiridon</strong>, a Computer Science student at the <strong>University of Adelaide</strong>.</p>
-  <p class="lead reveal muted" style="--d:.1s">I enjoy algorithms and building things in C++, and outside of class I practise problem solving through competitive programming.</p>
-</section>
+    <footer class="footer" id="contact" aria-labelledby="contact-title"></footer>
 
-<section id="education">
-  <span class="eyebrow reveal">02 · Education</span>
-  <h2 class="c-blue reveal">Education<span class="bar" aria-hidden="true"></span></h2>
-  <div class="edu reveal">
-    <div>
-      <div class="school">University of Adelaide</div>
-      <div class="degree">Bachelor of Computer Science (Honours)</div>
-      <div class="meta">2026 – 2029 · Adelaide, Australia</div>
-    </div>
-  </div>
-</section>
-
-<section id="projects">
-  <span class="eyebrow reveal">03 · Projects</span>
-  <h2 class="c-lilac reveal">Projects<span class="bar" aria-hidden="true"></span></h2>
-  <!-- PLACEHOLDER: replace each card with a real project (or delete the ones you don't need) -->
-  <div class="projects">
-    <article class="project wide reveal">
-      <div class="kind">Featured</div>
-      <h3><span class="ph">[Project name]</span></h3>
-      <p><span class="ph">[One or two sentences: what it does, and the most interesting technical problem you solved.]</span></p>
-      <div class="stack"><span>C++</span><span>CMake</span></div>
-      <div class="links"><a href="#">CODE <span class="arr">↗</span></a><a href="#">DEMO <span class="arr">↗</span></a></div>
-    </article>
-    <article class="project reveal" style="--d:.08s">
-      <div class="kind">Project</div>
-      <h3><span class="ph">[Project name]</span></h3>
-      <p><span class="ph">[Short description.]</span></p>
-      <div class="stack"><span>Python</span></div>
-      <div class="links"><a href="#">CODE <span class="arr">↗</span></a></div>
-    </article>
-    <article class="project reveal" style="--d:.16s">
-      <div class="kind">Project</div>
-      <h3><span class="ph">[Project name]</span></h3>
-      <p><span class="ph">[Short description.]</span></p>
-      <div class="stack"><span>C++</span></div>
-      <div class="links"><a href="#">CODE <span class="arr">↗</span></a></div>
-    </article>
-  </div>
-</section>
-
-<section id="tools">
-  <span class="eyebrow reveal">04 · Toolbox</span>
-  <h2 class="c-mint reveal">What I Use<span class="bar" aria-hidden="true"></span></h2>
-  <div class="tools">
-    <div class="tool reveal" style="--d:0s"><i class="devicon-cplusplus-plain colored" aria-hidden="true"></i><div class="nm">C++</div><div class="use">main language</div></div>
-    <div class="tool reveal" style="--d:.08s"><i class="devicon-python-plain colored" aria-hidden="true"></i><div class="nm">Python</div><div class="use">scripting &amp; practice</div></div>
-    <div class="tool reveal" style="--d:.16s"><i class="devicon-cmake-plain colored" aria-hidden="true"></i><div class="nm">CMake</div><div class="use">C++ builds</div></div>
-    <div class="tool reveal" style="--d:.24s"><i class="devicon-git-plain colored" aria-hidden="true"></i><div class="nm">Git</div><div class="use">version control</div></div>
-    <div class="tool reveal" style="--d:.32s"><i class="devicon-github-original" aria-hidden="true"></i><div class="nm">GitHub</div><div class="use">hosting code</div></div>
-    <div class="tool reveal" style="--d:.4s"><i class="devicon-vscode-plain colored" aria-hidden="true"></i><div class="nm">VS Code</div><div class="use">editor</div></div>
-  </div>
-</section>
-
-<section id="contact" class="contact">
-  <span class="eyebrow reveal">05 · Contact</span>
-  <h2 class="c-lilac reveal">Get In Touch<span class="bar" aria-hidden="true"></span></h2>
-  <!-- PLACEHOLDER: hello@spiros.me does not exist yet; set up email forwarding before publishing -->
-  <a class="big reveal" href="mailto:hello@spiros.me">hello@spiros.me</a>
-  <div class="actions reveal" style="--d:.1s">
-    <button class="pill solid" type="button" data-resume>View resume</button>
-    <a class="pill ghost" href="https://github.com/Spiros661">GitHub</a>
-  </div>
-  <div class="profiles">
-    <a class="profile reveal" style="--d:0s" href="https://github.com/Spiros661">
-      <div class="ic"><i class="devicon-github-original" aria-hidden="true"></i></div>
-      <div class="site">GitHub</div><div class="handle">Spiros661</div>
-    </a>
-    <a class="profile reveal" style="--d:.1s" href="https://codeforces.com/profile/Spiros">
-      <div class="ic"><span class="cf-bars" aria-hidden="true"><span style="height:58%;background:#f5b301"></span><span style="height:100%;background:#1a7fd0"></span><span style="height:78%;background:#e0352b"></span></span></div>
-      <div class="site">Codeforces</div><div class="handle">Spiros</div>
-    </a>
-    <a class="profile reveal" style="--d:.2s" href="https://atcoder.jp/users/Spiro">
-      <div class="ic"><span class="ac" aria-hidden="true">AC</span></div>
-      <div class="site">AtCoder</div><div class="handle">Spiro</div>
-    </a>
-  </div>
-</section>
-
-<dialog class="resume" id="resume" aria-labelledby="resume-title">
-  <div class="rbar">
-    <span class="ttl" id="resume-title">Resume</span>
-    <a class="pill ghost" href="resume.pdf" download id="resume-dl"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 21h16"/></svg><span>Download</span></a>
-    <button class="xbtn" type="button" id="resume-close" aria-label="Close resume">×</button>
-  </div>
-  <div class="rbody" id="resume-body">
-    <div class="rph">
-      <div>
-        <div class="doc">PDF</div>
-        <b>Resume coming soon</b>
-        Add <code>resume.pdf</code> next to this page and it will show here.
-      </div>
-    </div>
-  </div>
-</dialog>
-
-<footer class="reveal"><a class="quiet" href="https://dash.spiros.me" rel="nofollow">©</a> 2026 Spiridon Spiliopoulos · Adelaide, Australia</footer>
-
-<script src="https://cdn.jsdelivr.net/npm/lenis@1.1.13/dist/lenis.min.js"></script>
-<script src="script.js"></script>
-</body>
+    <noscript>
+      <p class="noscript">This site uses JavaScript for its content and 3D scene. Please enable it.</p>
+    </noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>
