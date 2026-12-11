@@ -99,20 +99,27 @@ function cardRect() {
     w = W - 2 * m;
     h = w / RATIO;
   }
+  // Short, wide windows (e.g. a big browser zoom on a laptop): a card-shaped back would be a
+  // narrow strip, so let it widen. Only the height has to match the 3D card, because the
+  // hand-off happens edge-on.
+  if (H < 560) w = Math.min(W - 2 * m, Math.max(w, Math.min(560, W * 0.66)));
   return { cx: W / 2, cy: H / 2, w, h };
 }
 
 function layoutCard() {
   const r = cardRect();
   // The 3D card face is drawn 2.5% in from its edges, so the HTML card is inset to match.
-  const w = r.w * 0.95;
-  const h = r.h - r.w * 0.05;
+  const inset = r.h * RATIO * 0.05;
+  const w = r.w - inset;
+  const h = r.h - inset;
   Object.assign(flipcard.style, {
     left: `${r.cx - w / 2}px`,
     top: `${r.cy - h / 2}px`,
     width: `${w}px`,
     height: `${h}px`,
   });
+  // Corner radius follows the card's height, so a widened card keeps the same corners as the 3D one.
+  flipcard.style.setProperty('--r', `${(h * RATIO * 0.075).toFixed(1)}px`);
   // Scale type with the card, so a big card on a big screen isn't mostly empty.
   flipcard.style.setProperty('--u', `${Math.max(0.82, Math.min(1.12, r.w / 520))}`);
   scene?.setShowcase({ cx: r.cx, cy: r.cy, h: r.h });
@@ -212,6 +219,24 @@ flipcard.addEventListener('click', (e) => {
   if (t.closest('[data-close]')) void close();
 });
 document.addEventListener('keydown', (e) => {
+  // Keep Tab inside the open card, like any dialog.
+  if (e.key === 'Tab' && showing >= 0) {
+    const items = [...flipcard.querySelectorAll<HTMLElement>('a[href], button, [tabindex="0"]')].filter((el) => el.offsetParent);
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    if (!flipcard.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    } else if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+    return;
+  }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Escape') return void close();
   if (focused >= 0 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
@@ -274,6 +299,15 @@ async function initScene() {
     return fallback();
   }
   const s = scene;
+  // Tell the scene how much room the name (top) and the hint + dock (bottom) take,
+  // so the cards sit in the space between them at any window size or zoom level.
+  const fitTable = () => {
+    const top = $('#intro').getBoundingClientRect().bottom + 16;
+    const bottom = window.innerHeight - $('#hint').getBoundingClientRect().top + 12;
+    s.setInsets(top, bottom);
+  };
+  fitTable();
+  void document.fonts.ready.then(fitTable);
   canvas.classList.add('is-ready');
   if (focused >= 0) {
     layoutCard();
@@ -285,6 +319,7 @@ async function initScene() {
     clearTimeout(t);
     t = window.setTimeout(() => {
       s.resize();
+      fitTable();
       if (focused >= 0) layoutCard();
     }, 60);
   }).observe(canvas);

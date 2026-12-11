@@ -9,9 +9,9 @@ import * as THREE from 'three';
 /** Card size in world units (poker ratio 2.5 : 3.5). */
 export const CARD = { w: 0.64, h: 0.896 } as const;
 
-/** 52 faces in rows 0-3, the back at (13, 0), custom (topic) faces in row 4. */
-const ATLAS = { cols: 14, rows: 5, backCol: 13, projectRow: 4 } as const;
-/** Card ids ≥ PROJECT_FACE draw a project face: id = PROJECT_FACE + board index. */
+/** 52 faces in rows 0-3 and the back at (13, 0). The seven topic faces live in their own high-res sheet. */
+const ATLAS = { cols: 14, rows: 4, backCol: 13 } as const;
+/** Card ids ≥ PROJECT_FACE show a topic face: id = PROJECT_FACE + index into the face sheet. */
 export const PROJECT_FACE = 52;
 
 export interface ProjectFace {
@@ -206,13 +206,30 @@ function drawProjectFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
   const cw = w - pad * 2, ch = h - pad * 2;
   const cx = x + pad, cy = y + pad;
   roundRect(ctx, cx, cy, cw, ch, cw * 0.075);
-  ctx.fillStyle = PAPER;
+  // Paper with a faint top-down sheen, and a fine edge so it reads against the light.
+  const sheen = ctx.createLinearGradient(0, cy, 0, cy + ch);
+  sheen.addColorStop(0, '#f4f1ea');
+  sheen.addColorStop(1, '#e8e4da');
+  ctx.fillStyle = sheen;
   ctx.fill();
+  ctx.strokeStyle = 'rgba(0,0,0,0.14)';
+  ctx.lineWidth = Math.max(1, w / 220);
+  ctx.stroke();
   const rank = f.card >> 2, suit = f.card & 3;
   const color = suit === 1 || suit === 2 ? RED : INK;
   const label = rank === 8 ? '10' : '23456789TJQKA'[rank];
   const sans = '"Inter Tight", "Helvetica Neue", Arial, sans-serif';
   const mono = '"JetBrains Mono", ui-monospace, monospace';
+  // Inner rule and a large, faint suit behind the title.
+  ctx.strokeStyle = 'rgba(13,14,16,0.1)';
+  ctx.lineWidth = Math.max(1, w / 300);
+  roundRect(ctx, cx + cw * 0.06, cy + cw * 0.06, cw * 0.88, ch - cw * 0.12, cw * 0.035);
+  ctx.stroke();
+  ctx.save();
+  ctx.globalAlpha = 0.06;
+  ctx.fillStyle = color;
+  drawSuit(ctx, suits[suit], cx + cw / 2, cy + ch * 0.53, cw * 0.62);
+  ctx.restore();
   // Corner indices.
   for (const flip of [false, true]) {
     ctx.save();
@@ -229,11 +246,13 @@ function drawProjectFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
     ctx.restore();
   }
   // Street + number.
-  ctx.fillStyle = 'rgba(13,14,16,0.55)';
+  ctx.fillStyle = 'rgba(13,14,16,0.5)';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `500 ${Math.round(cw * 0.065)}px ${mono}`;
+  ctx.font = `500 ${Math.round(cw * 0.06)}px ${mono}`;
+  if ('letterSpacing' in ctx) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(cw * 0.012).toFixed(1)}px`;
   ctx.fillText((f.label ?? `${f.street} · ${String(n + 1).padStart(2, '0')}`).toUpperCase(), cx + cw / 2, cy + ch * 0.3);
+  if ('letterSpacing' in ctx) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = '0px';
   // Title, wrapped onto up to 3 lines.
   ctx.fillStyle = INK;
   let size = Math.round(cw * 0.12);
@@ -269,8 +288,6 @@ export function createCardAtlas(
   cellW: number,
   accent: string,
   anisotropy: number,
-  /** Custom faces for atlas row 4, by column; null leaves a column empty. */
-  projectFaces: (ProjectFace | null)[] = [],
 ): THREE.CanvasTexture {
   const cellH = Math.round(cellW * (CARD.h / CARD.w));
   const canvas = document.createElement('canvas');
@@ -282,10 +299,26 @@ export function createCardAtlas(
     for (let rank = 0; rank < 13; rank++) drawFace(ctx, rank * cellW, suit * cellH, cellW, cellH, rank, suit, suits);
   }
   drawBack(ctx, ATLAS.backCol * cellW, 0, cellW, cellH, accent);
-  projectFaces.slice(0, ATLAS.cols).forEach((f, i) => {
-    if (f) drawProjectFace(ctx, i * cellW, ATLAS.projectRow * cellH, cellW, cellH, f, i, suits, accent);
-  });
+  return toTexture(canvas, anisotropy);
+}
 
+/**
+ * The seven topic faces, one row, drawn big. These are the cards that fly up to
+ * fill the screen, so they get their own sheet at up to ~900 px per card instead
+ * of sharing the small 52-card atlas.
+ */
+export function createFaceSheet(cellW: number, accent: string, anisotropy: number, faces: ProjectFace[]): THREE.CanvasTexture {
+  const cellH = Math.round(cellW * (CARD.h / CARD.w));
+  const canvas = document.createElement('canvas');
+  canvas.width = cellW * Math.max(1, faces.length);
+  canvas.height = cellH;
+  const ctx = canvas.getContext('2d')!;
+  const suits = [0, 1, 2, 3].map(suitPath);
+  faces.forEach((f, i) => drawProjectFace(ctx, i * cellW, 0, cellW, cellH, f, i, suits, accent));
+  return toTexture(canvas, anisotropy);
+}
+
+function toTexture(canvas: HTMLCanvasElement, anisotropy: number): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = anisotropy;
@@ -309,7 +342,7 @@ export interface CardSet {
  * card is. The material is a normal MeshStandardMaterial (so lighting is real),
  * patched with `onBeforeCompile` to read the atlas.
  */
-export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
+export function createCards(faces: number[], atlas: THREE.Texture, sheet: THREE.Texture, sheetCols: number): CardSet {
   const front = new THREE.PlaneGeometry(CARD.w, CARD.h);
   front.translate(0, 0, 0.0015);
   const back = new THREE.PlaneGeometry(CARD.w, CARD.h);
@@ -322,7 +355,7 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
   faces.forEach((card, i) => {
     if (card >= PROJECT_FACE) {
       cell[i * 2] = card - PROJECT_FACE;
-      cell[i * 2 + 1] = ATLAS.rows - 1 - ATLAS.projectRow;
+      cell[i * 2 + 1] = -1; // flag: read the high-res face sheet
     } else {
       cell[i * 2] = card >> 2; // column = rank
       cell[i * 2 + 1] = ATLAS.rows - 1 - (card & 3); // row (flipped: texture v=0 is the bottom)
@@ -335,6 +368,8 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
 
   const uniforms = {
     uAtlas: { value: atlas },
+    uSheet: { value: sheet },
+    uSheetCols: { value: sheetCols },
     uGrid: { value: new THREE.Vector2(ATLAS.cols, ATLAS.rows) },
   };
 
@@ -350,7 +385,10 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
         attribute vec2 aCell;
         attribute float aDim;
         uniform vec2 uGrid;
+        uniform float uSheetCols;
         varying vec2 vAtlasUv;
+        varying vec2 vSheetUv;
+        varying float vSheet;
         varying float vDim;`,
       )
       .replace(
@@ -358,6 +396,8 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
         /* glsl */ `#include <begin_vertex>
         vec2 cellIdx = aSide > 0.5 ? vec2(${ATLAS.backCol}.0, ${ATLAS.rows - 1}.0) : aCell;
         vAtlasUv = (cellIdx + aUv) / uGrid;
+        vSheet = (aSide < 0.5 && aCell.y < -0.5) ? 1.0 : 0.0;
+        vSheetUv = vec2((aCell.x + aUv.x) / uSheetCols, aUv.y);
         vDim = aDim;`,
       );
     shader.fragmentShader = shader.fragmentShader
@@ -365,13 +405,17 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
         '#include <common>',
         /* glsl */ `#include <common>
         uniform sampler2D uAtlas;
+        uniform sampler2D uSheet;
         varying vec2 vAtlasUv;
+        varying vec2 vSheetUv;
+        varying float vSheet;
         varying float vDim;`,
       )
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
-        diffuseColor *= texture2D(uAtlas, vAtlasUv);`,
+        // Sample both, then pick: keeps mipmapping well-defined (no texture reads inside a branch).
+        diffuseColor *= mix(texture2D(uAtlas, vAtlasUv), texture2D(uSheet, vSheetUv), vSheet);`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -380,7 +424,7 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
         #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'card-atlas-v3';
+  mat.customProgramCacheKey = () => 'card-atlas-v4';
 
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -393,6 +437,7 @@ export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
       geo.dispose();
       mat.dispose();
       atlas.dispose();
+      sheet.dispose();
     },
   };
 }

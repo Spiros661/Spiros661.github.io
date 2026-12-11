@@ -14,7 +14,7 @@
  * always the closest thing to the camera, nothing can cut through it.
  */
 import * as THREE from 'three';
-import { CARD, createCardAtlas, createCards, createDust, createLights, PROJECT_FACE, type CardSet, type DustSet, type ProjectFace } from './assets';
+import { CARD, createCardAtlas, createCards, createDust, createFaceSheet, createLights, PROJECT_FACE, type CardSet, type DustSet, type ProjectFace } from './assets';
 import { DEAL, clamp01, easeInOut, lerp, seg, smooth } from './timeline';
 
 export type SceneSound = 'shuffle' | 'deal' | 'flip';
@@ -47,9 +47,9 @@ const DEALT = 7;
 const DEALT_SLOTS = [40, 12, 30, 22, 5, 46, 18];
 const TILT = [0.035, -0.03, 0.012, -0.018, 0.022, -0.01, 0.016];
 const CAM_Z = 5.6;
-/** Card centre spacing on the table, and the extra gap between hand and board. */
+/** Card centre spacing on the table, and the distance between the board row and the hand row. */
 const STEP = 0.76;
-const HAND_GAP = 0.3;
+const ROW = 1.12;
 
 /** Where the opened card sits on screen, in CSS pixels: its centre and height. */
 export interface ShowcaseFrame {
@@ -72,7 +72,9 @@ export class HeroScene {
 
   private dealtIndex = new Int8Array(N).fill(-1);
   private jitter = new Float32Array(N * 3);
-  private layout = { ox: 0, oy: 0, dist: 1, portrait: false };
+  private layout = { ox: 0, oy: 0, dist: 1, step: STEP };
+  /** Screen space taken by the page's text: top and bottom, as fractions of the height. */
+  private insets = { top: 0.3, bottom: 0.14 };
   /** Seconds since the deal started. */
   private dealT = 0;
 
@@ -160,10 +162,14 @@ export class HeroScene {
     }
     for (let i = 0; i < N * 3; i++) this.jitter[i] = Math.random() * 2 - 1;
 
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    // Opened cards get big on screen, so faces are drawn larger (14 × 288 px stays under the 4096 px texture limit).
-    const atlas = createCardAtlas(lite ? 192 : 288, opts.accent, Math.min(8, maxAniso), opts.faces.slice(0, DEALT));
-    this.cards = createCards(faces, atlas);
+    const caps = this.renderer.capabilities;
+    const aniso = Math.min(8, caps.getMaxAnisotropy());
+    // The 52 ordinary cards only ever appear small. The seven topic cards fly up to fill the
+    // screen, so they get their own sheet: as wide as the GPU allows, up to 900 px per card.
+    const atlas = createCardAtlas(lite ? 160 : 240, opts.accent, aniso);
+    const faceW = Math.min(lite ? 512 : 900, Math.floor(caps.maxTextureSize / Math.max(1, opts.faces.length)));
+    const sheet = createFaceSheet(faceW, opts.accent, aniso, opts.faces.slice(0, DEALT));
+    this.cards = createCards(faces, atlas, sheet, Math.max(1, Math.min(DEALT, opts.faces.length)));
     this.scene.add(this.cards.mesh);
 
     this.dust = createDust(lite ? 140 : 380, new THREE.Color('#d9dbe0'));
@@ -250,7 +256,22 @@ export class HeroScene {
     this.syncRunning();
   }
 
+  /** How much of the screen the page's text covers above and below the table, in CSS px. */
+  setInsets(topPx: number, bottomPx: number) {
+    const H = this.renderer.domElement.clientHeight || window.innerHeight;
+    this.insets = { top: Math.min(0.55, Math.max(0, topPx / H)), bottom: Math.min(0.4, Math.max(0, bottomPx / H)) };
+    this.computeLayout();
+    if (!this.running) this.frame();
+  }
+
   resize() {
+    // Browser zoom changes devicePixelRatio: keep the canvas sharp at every zoom level.
+    const dpr = Math.min(window.devicePixelRatio || 1, this.opts.lite ? 1.5 : 2);
+    if (dpr !== this.dpr) {
+      this.dpr = dpr;
+      this.renderer.setPixelRatio(dpr);
+      this.dust.uniforms.uPixelRatio.value = dpr;
+    }
     const c = this.renderer.domElement;
     const w = c.clientWidth || window.innerWidth;
     const h = c.clientHeight || window.innerHeight;
@@ -384,15 +405,25 @@ export class HeroScene {
 
   /* ── Layout & camera ──────────────────────────────────────────────────── */
 
+  /**
+   * Fit the table into the space the page leaves free: the board row on top, your
+   * hand below it (like sitting at a poker table), centred between the name block
+   * and the dock. The camera backs off until both rows fit the width AND the height,
+   * so any window size or browser zoom level works.
+   */
   private computeLayout() {
     const aspect = this.camera.aspect;
-    const portrait = aspect < 0.95;
+    const step = aspect < 0.95 ? 0.74 : STEP;
     const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const hw = CAM_Z * tanHalf * aspect; // visible half-width at the table, before scaling
-    // Half the width the cards need; pull the camera back until it fits.
-    const need = portrait ? 2 * 0.74 + CARD.w / 2 + 0.08 : (6 * STEP + HAND_GAP) / 2 + CARD.w / 2 + 0.1;
-    const dist = Math.max(1, need / ((portrait ? 0.94 : 0.9) * hw));
-    this.layout = { ox: 0, oy: portrait ? -0.12 : -0.22, dist, portrait };
+    const hh = CAM_Z * tanHalf; // visible half-height at the table, before backing off
+    const hw = hh * aspect;
+    const { top, bottom } = this.insets;
+    const band = Math.max(0.3, 1 - top - bottom);
+    const halfW = 2 * step + CARD.w / 2 + 0.08;
+    const spanH = ROW + CARD.h + 0.16; // both rows, plus room for the hover lift
+    const dist = Math.max(1, halfW / (0.94 * hw), spanH / (0.94 * band * 2 * hh));
+    const centre = 1 - 2 * (top + band / 2); // band centre in NDC (+1 = top of screen)
+    this.layout = { ox: 0, oy: -0.06 + centre * hh * dist, dist, step };
     // Fog starts just behind the table, wherever the camera ended up.
     const fog = this.scene.fog as THREE.Fog;
     fog.near = CAM_Z * dist + 1.5;
@@ -434,16 +465,11 @@ export class HeroScene {
     outQ.setFromEuler(this._e);
   }
 
-  /** Where dealt card k rests on the table. */
+  /** Where dealt card k rests: the board (flop, turn, river) on top, the two-card hand below. */
   private tablePose(k: number): { x: number; y: number; z: number; rz: number } {
-    const { ox, oy, portrait } = this.layout;
-    if (portrait) {
-      if (k < 2) return { x: ox + (k === 0 ? -0.38 : 0.38), y: oy - 0.56, z: 0.05, rz: TILT[k] };
-      return { x: ox + (k - 4) * 0.74, y: oy + 0.5, z: 0, rz: TILT[k] };
-    }
-    const slot = k < 2 ? k : k + HAND_GAP / STEP;
-    const mid = (6 + HAND_GAP / STEP) / 2;
-    return { x: ox + (slot - mid) * STEP, y: oy, z: k < 2 ? 0.05 : 0, rz: TILT[k] };
+    const { ox, oy, step } = this.layout;
+    if (k < 2) return { x: ox + (k === 0 ? -0.5 : 0.5) * step, y: oy - ROW / 2, z: 0.05, rz: TILT[k] };
+    return { x: ox + (k - 4) * step, y: oy + ROW / 2, z: 0, rz: TILT[k] };
   }
 
   /**
