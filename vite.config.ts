@@ -4,10 +4,9 @@ import { defineConfig } from 'vite';
 import { site } from './src/content';
 
 /**
- * Files from the previous site that keep working as-is (the /prep/ dashboard and its data).
- * They are copied into dist/ untouched after each build. Missing ones are skipped.
+ * Files served as-is: copied into dist/ untouched after each build. Missing ones are skipped.
  */
-const PASSTHROUGH = ['CNAME', 'prep', 'prep.js', 'prep.css', 'style.css', 'data', 'resume.pdf'];
+const PASSTHROUGH = ['CNAME', 'resume.pdf'];
 
 const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

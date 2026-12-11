@@ -6,10 +6,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # Re-deploy after the nightly practice-activity refresh commits new data.
-  workflow_run:
-    workflows: ["Refresh practice activity"]
-    types: [completed]
 
 permissions:
   contents: read

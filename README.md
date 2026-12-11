@@ -35,7 +35,7 @@ You can change the dealt hand in `hero.deal`. The equity numbers are computed, n
 ```
 ├─ index.html                 page shell; title/description are injected from content.ts at build
 ├─ vite.config.ts
-├─ .github/workflows/        deploy.yml (build → Pages), activity.yml (nightly data refresh)
+├─ .github/workflows/        deploy.yml (build → Pages)
 ├─ public/
 │  ├─ favicon.svg
 │  └─ models/                 phase 2: baked .glb files go here
@@ -103,9 +103,9 @@ The site is served by GitHub Pages at **spiros.me** (the `CNAME` file). Pages ca
 
 **One-time setup:** go to repo **Settings → Pages → Build and deployment → Source** and pick **GitHub Actions**. The custom domain stays as it is.
 
-After that, every push to `main` redeploys. So does the nightly "Refresh practice activity" workflow, so `/prep/` picks up fresh data.
+After that, every push to `main` redeploys.
 
-**Older pages:** `/prep/` and its files (`prep.js`, `prep.css`, `style.css`, `data/`) are copied into `dist/` unchanged by the `copy-legacy-pages` step in `vite.config.ts`. Add anything else that should be served as-is to the `PASSTHROUGH` list there. A `resume.pdf` in the repo root is picked up the same way; then set `links.resume: '/resume.pdf'` in `content.ts`.
+**Files served as-is:** anything in the `PASSTHROUGH` list in `vite.config.ts` is copied into `dist/` unchanged by the `copy-legacy-pages` step. A `resume.pdf` in the repo root is picked up the same way; then set `links.resume: '/resume.pdf'` in `content.ts`.
 
 To check locally before pushing:
 
