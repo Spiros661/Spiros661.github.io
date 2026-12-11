@@ -1,0 +1,149 @@
+{
+ "updated": "2026-11-28",
+ "note": "Opening dates are not published in advance. 'estimated' entries are guessed from when last year's round opened and must be checked on the source link. 'listed' means the date was read from the company's own posting.",
+ "programs": [
+  {
+   "company": "Jane Street",
+   "program": "FTTP (First-Year Trading & Technology Program), New York",
+   "region": "US",
+   "kind": "first-year",
+   "opens": null,
+   "closes": "2027-01-31",
+   "status": "open",
+   "basis": "Applications are open for the 21–25 March 2027 program. Deadline 31 Jan 2027 as listed on Jane Street's FTTP page. Check whether students at Australian universities are eligible.",
+   "source": "https://www.janestreet.com/apply-fttp-nyc/"
+  },
+  {
+   "company": "Jane Street",
+   "program": "FTTP, Hong Kong",
+   "region": "APAC",
+   "kind": "first-year",
+   "opens": "2026-12-15",
+   "closes": "2027-02-15",
+   "status": "estimated",
+   "basis": "The 2026 spring round closed 15 Feb 2026 for a 29 Mar – 1 Apr program. This year's dates are guessed from that round.",
+   "source": "https://www.janestreet.com/apply-fttp-hkg/"
+  },
+  {
+   "company": "IMC",
+   "program": "Prosperity global trading challenge",
+   "region": "Global",
+   "kind": "competition",
+   "opens": "2027-03-01",
+   "closes": "2027-04-12",
+   "status": "estimated",
+   "basis": "Prosperity 4 ran 14–30 Apr 2026, and Prosperity 3 was announced 4 Mar 2025. Sign-ups are guessed to open in early March.",
+   "source": "https://prosperity.imc.com/"
+  },
+  {
+   "company": "Optiver",
+   "program": "Software Developer Internship, Sydney (2027/28 summer)",
+   "region": "AU",
+   "kind": "internship",
+   "opens": "2027-01-15",
+   "closes": null,
+   "status": "estimated",
+   "basis": "The 2026/27 Sydney internship was posted 16 Jan 2026.",
+   "source": "https://optiver.com/working-at-optiver/career-opportunities/"
+  },
+  {
+   "company": "Atlassian",
+   "program": "Software Engineer Intern, Summer Australia (2027/28)",
+   "region": "AU",
+   "kind": "internship",
+   "opens": "2027-02-01",
+   "closes": null,
+   "status": "estimated",
+   "basis": "Low confidence: 2026/27 summer roles were already listed by Feb 2026. Watch the students page from January.",
+   "source": "https://www.atlassian.com/company/careers/students"
+  },
+  {
+   "company": "Google",
+   "program": "Software Engineering Intern, Sydney (2027/28 summer)",
+   "region": "AU",
+   "kind": "internship",
+   "opens": "2027-03-22",
+   "closes": "2027-04-23",
+   "status": "estimated",
+   "basis": "The 2026 Sydney round opened 23 Mar 2026 and closed late April or early May.",
+   "source": "https://www.google.com/about/careers/applications/students/"
+  },
+  {
+   "company": "Canva",
+   "program": "Software Engineer Intern (2027/28)",
+   "region": "AU",
+   "kind": "internship",
+   "opens": "2027-04-01",
+   "closes": "2027-05-01",
+   "status": "estimated",
+   "basis": "The 2026/27 roles were posted around early April 2026 and closed 1 May 2026.",
+   "source": "https://www.canva.com/careers/"
+  },
+  {
+   "company": "Optiver",
+   "program": "FutureFocus Sydney (Technology / Trading & Research)",
+   "region": "AU",
+   "kind": "first-year",
+   "opens": "2027-06-01",
+   "closes": "2027-07-16",
+   "status": "estimated",
+   "basis": "For pre-penultimate-year students. The 2026 Technology round closed 17 Jul 2026, and an earlier round closed in February. Register interest early.",
+   "source": "https://optiver.com/working-at-optiver/career-opportunities/"
+  },
+  {
+   "company": "SIG",
+   "program": "First Year Discovery Event, Sydney",
+   "region": "AU",
+   "kind": "first-year",
+   "opens": "2027-05-01",
+   "closes": null,
+   "status": "estimated",
+   "basis": "Low confidence: the 2026 event ran mid-year (listings say August or October), with details sent in July.",
+   "source": "https://careers.sig.com/"
+  },
+  {
+   "company": "IMC",
+   "program": "Launchpad Australia (Sydney, 3 days)",
+   "region": "AU",
+   "kind": "first-year",
+   "opens": "2027-07-01",
+   "closes": "2027-08-15",
+   "status": "estimated",
+   "basis": "In 2025, processing started in July and applications closed 15 Aug. The 2026 program ran in Sydney in October.",
+   "source": "https://www.imc.com/ap/careers/students-graduates/programs/launchpad"
+  },
+  {
+   "company": "Citadel Securities",
+   "program": "Discover Citadel Securities, Australia (Sydney)",
+   "region": "AU",
+   "kind": "first-year",
+   "opens": "2027-07-01",
+   "closes": "2027-08-16",
+   "status": "estimated",
+   "basis": "The 2026 Sydney event was in early September, and applications closed 16 Aug 2026. Flights from Adelaide were covered.",
+   "source": "https://www.citadelsecurities.com/careers/programs-and-events/discover-citadel-securities/"
+  },
+  {
+   "company": "Microsoft",
+   "program": "Software Engineering Intern, Australia (2027/28 summer)",
+   "region": "AU",
+   "kind": "internship",
+   "opens": "2027-07-15",
+   "closes": "2027-09-05",
+   "status": "estimated",
+   "basis": "Low confidence: the 2026/27 Sydney, Melbourne and Brisbane intake was open until early Sept 2026, with rolling review.",
+   "source": "https://careers.microsoft.com/v2/global/en/students"
+  },
+  {
+   "company": "Google",
+   "program": "STEP Internship (US, 1st/2nd year)",
+   "region": "US",
+   "kind": "first-year",
+   "opens": "2027-09-15",
+   "closes": null,
+   "status": "estimated",
+   "basis": "STEP used to open in September or October, but no Summer 2027 posting had appeared by October 2026. It may be paused, so this date is a guess.",
+   "source": "https://www.google.com/about/careers/applications/students/"
+  }
+ ]
+}
