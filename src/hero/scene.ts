@@ -1,130 +1,124 @@
 /**
- * The hero: scene, camera, renderer and the scroll-driven timeline.
+ * The table: a deck fans out, seven cards are dealt into one row (your hand on
+ * the left, the board on the right), and clicking a card "opens" it: the card
+ * glides to the centre of the screen, then turns edge-on. At that moment the
+ * page swaps in an HTML card of exactly the same size that finishes the turn
+ * and shows the details on its back (crisp, selectable text, real links).
  *
  *  Renderer → draws the scene into the <canvas> with WebGL, once per frame.
- *  Scene    → the container of everything that can be drawn (cards, particles, lights).
- *  Camera   → a perspective "eye"; we move it along keyframes as you scroll.
+ *  Scene    → everything that can be drawn (cards, dust, lights).
+ *  Camera   → a fixed perspective "eye" with a little mouse parallax.
  *
- * Scroll progress p (0..1) comes in from GSAP ScrollTrigger via `setProgress()`.
- * Each frame we ease the internal p toward it, then derive EVERYTHING from p:
- * card poses, dissolve amount, particle morph, camera position. That makes the
- * animation fully scrubbable: scroll back up and it plays in reverse.
+ * Opening a card never moves the camera. The card itself comes toward the
+ * viewer, and the other cards dim and sink back. Because the opened card is
+ * always the closest thing to the camera, nothing can cut through it.
  */
 import * as THREE from 'three';
-import { parseCard } from '../lib/equity';
-import type { DealResult } from '../lib/equityJobs';
-import {
-  CARD,
-  FLOOR_Y,
-  createCardAtlas,
-  createCards,
-  createDust,
-  createGridFloor,
-  createLights,
-  createParticles,
-  PROJECT_FACE,
-  type CardSet,
-  type ProjectFace,
-  type DustSet,
-  type ParticleSet,
-} from './assets';
-import { DEAL, SIM, TL, clamp01, easeInOut, lerp, seg, smooth } from './timeline';
+import { CARD, createCardAtlas, createCards, createDust, createLights, PROJECT_FACE, type CardSet, type DustSet, type ProjectFace } from './assets';
+import { DEAL, clamp01, easeInOut, lerp, seg, smooth } from './timeline';
+
+export type SceneSound = 'shuffle' | 'deal' | 'flip';
 
 export interface HeroSceneOptions {
   canvas: HTMLCanvasElement;
-  /** Mobile / low-power: fewer particles, no DOF, simpler lighting, lower pixel ratio. */
+  /** Mobile / low-power: fewer motes, simpler lighting, lower pixel ratio. */
   lite: boolean;
-  /** prefers-reduced-motion: render one still frame and never animate. */
+  /** prefers-reduced-motion: no animation, render on demand. */
   staticMode: boolean;
   accent: string;
   background: string;
-  deal: { hole: string[]; board: string[] };
-  /** What each board card reveals when flipped (same order as deal.board). */
-  projectFaces: ProjectFace[];
-  /** Faces for the two hole cards (they link out: e.g. Codeforces, GitHub). */
-  holeFaces: ProjectFace[];
-  /** A board card was clicked (index into deal.board), or -1 for a click on empty space. */
+  /** The seven dealt cards in deal order (2 hand + 5 board), as card ids. */
+  dealt: number[];
+  /** What each dealt card shows face up (same order). */
+  faces: ProjectFace[];
+  /** A dealt card was clicked (0..6), or -1 for a click on empty table. */
   onCardClick?: (i: number) => void;
-  /** A hole card was clicked (0 or 1). */
-  onHoleClick?: (i: number) => void;
-  /** A card was dealt or turned over (for sound effects). */
-  onSound?: (kind: 'deal' | 'flip') => void;
-  onFrame?: (p: number, dealT: number) => void;
+  /** Hover changed (for a soft UI cue). */
+  onHover?: (i: number) => void;
+  /** The opened card has reached the centre and turned edge-on: show its back. */
+  onFlipped?: (i: number) => void;
+  onSound?: (kind: SceneSound) => void;
+  onFrame?: (dealT: number) => void;
 }
 
 const N = 52;
+const DEALT = 7;
 /** Deck positions the seven dealt cards are pulled from (spread across the fan). */
 const DEALT_SLOTS = [40, 12, 30, 22, 5, 46, 18];
-const BOARD_TILT = [0.035, -0.03, 0.012, -0.018, 0.022, -0.01, 0.016];
+const TILT = [0.035, -0.03, 0.012, -0.018, 0.022, -0.01, 0.016];
+const CAM_Z = 5.6;
+/** Card centre spacing on the table, and the extra gap between hand and board. */
+const STEP = 0.76;
+const HAND_GAP = 0.3;
 
-type V3 = [number, number, number];
-interface Keyframe {
-  p: number;
-  pos: V3;
-  target: V3;
+/** Where the opened card sits on screen, in CSS pixels: its centre and height. */
+export interface ShowcaseFrame {
+  cx: number;
+  cy: number;
+  h: number;
 }
+
+/** Seconds for the glide to the centre, and for the quarter turn to edge-on. */
+const TRAVEL = 0.5;
+const TURN = 0.2;
 
 export class HeroScene {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera = new THREE.PerspectiveCamera(35, 1, 0.1, 80);
   private cards: CardSet;
-  private particles: ParticleSet | null = null;
   private dust: DustSet;
-  private grid: THREE.GridHelper;
-  private cfg: (typeof SIM)['desktop'] | (typeof SIM)['lite'];
   private dpr = 1;
 
   private dealtIndex = new Int8Array(N).fill(-1);
   private jitter = new Float32Array(N * 3);
-  private layout = { ox: 0, oy: 0, dist: 1 };
-  /** Seconds since the deal started (the deal runs on a clock, not on scroll). */
+  private layout = { ox: 0, oy: 0, dist: 1, portrait: false };
+  /** Seconds since the deal started. */
   private dealT = 0;
 
-  private targetP = 0;
-  private p = 0;
   private time = 0;
   private pointer = new THREE.Vector2();
   private pointerS = new THREE.Vector2();
   private running = false;
-  private wantRunning = false;
+  private wantRunning = true;
   private raf = 0;
   private clock = new THREE.Clock(false);
-  private sim: DealResult | null = null;
 
-  // Board interaction: hover lift per dealt card, and the zoom-in "focus" on one card.
-  private focusIdx = -1; // requested (deal index, or -1)
-  private focusK = -1; // card the camera is zooming toward
-  private focusP = 0; // 0 normal view … 1 fully zoomed
-  private focusPoint = new THREE.Vector3();
+  // Interaction
+  private focusIdx = -1;
+  /** Per dealt card: 0 on the table … 1 at the centre of the screen. */
+  private openS = new Float32Array(DEALT);
+  /** Per dealt card: 0 facing the viewer … 1 turned edge-on (its back is about to show). */
+  private turnS = new Float32Array(DEALT);
+  /** 0 nothing open … 1 a card is open (drives dimming of the rest). */
+  private anyOpen = 0;
   private hoverK = -1;
-  private hoverS = new Float32Array(7);
+  private hoverS = new Float32Array(DEALT);
   private ndc = new THREE.Vector2();
   private pointerInCanvas = false;
   private raycaster = new THREE.Raycaster();
+  private showcase: ShowcaseFrame | null = null;
 
   // Scratch objects, reused every frame to avoid garbage collection pauses.
   private _m = new THREE.Matrix4();
   private _pa = new THREE.Vector3();
   private _pb = new THREE.Vector3();
+  private _pc = new THREE.Vector3();
   private _qa = new THREE.Quaternion();
   private _qb = new THREE.Quaternion();
+  private _qc = new THREE.Quaternion();
   private _qd = new THREE.Quaternion();
   private _e = new THREE.Euler();
   private _s = new THREE.Vector3(1, 1, 1);
-  private _cp = new THREE.Vector3();
   private _ct = new THREE.Vector3();
-  private _x = new THREE.Vector3(1, 0, 0);
-  private _v = new THREE.Vector3();
+  private _z = new THREE.Vector3(0, 0, 1);
+  private _y = new THREE.Vector3(0, 1, 0);
 
-  /** Waits for webfonts (so card indices use Inter Tight), then builds the scene. */
+  /** Waits for webfonts (so card faces use Inter Tight), then builds the scene. */
   static async create(opts: HeroSceneOptions): Promise<HeroScene> {
     try {
       await Promise.race([
-        Promise.all([
-          document.fonts.load('600 40px "Inter Tight"'),
-          document.fonts.load('500 40px "JetBrains Mono"'),
-        ]),
+        Promise.all([document.fonts.load('600 40px "Inter Tight"'), document.fonts.load('500 40px "JetBrains Mono"')]),
         new Promise((r) => setTimeout(r, 1200)),
       ]);
     } catch {
@@ -134,15 +128,9 @@ export class HeroScene {
   }
 
   private constructor(private opts: HeroSceneOptions) {
-    const { canvas, lite, accent, background } = opts;
-    this.cfg = lite ? SIM.lite : SIM.desktop;
+    const { canvas, lite, background } = opts;
 
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: !lite,
-      alpha: false,
-      powerPreference: 'high-performance',
-    });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.dpr = Math.min(window.devicePixelRatio || 1, lite ? 1.5 : 2);
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setClearColor(background, 1);
@@ -150,14 +138,12 @@ export class HeroScene {
     this.renderer.toneMappingExposure = 1.05;
 
     const bg = new THREE.Color(background);
-    const accentColor = new THREE.Color(accent);
     this.scene.background = bg;
-    this.scene.fog = new THREE.Fog(bg, 7, 19);
+    this.scene.fog = new THREE.Fog(bg, 8, 20);
     for (const l of createLights(lite)) this.scene.add(l);
 
     // Deck order: the 7 dealt cards sit at DEALT_SLOTS, the rest are a seeded shuffle.
-    const dealt = [...opts.deal.hole, ...opts.deal.board].map(parseCard);
-    const rest = Array.from({ length: N }, (_, c) => c).filter((c) => !dealt.includes(c));
+    const rest = Array.from({ length: N }, (_, c) => c).filter((c) => !opts.dealt.includes(c));
     let s = 7;
     for (let i = rest.length - 1; i > 0; i--) {
       s = (s * 16807) % 2147483647;
@@ -168,93 +154,97 @@ export class HeroScene {
     for (let i = 0, r = 0; i < N; i++) {
       const k = DEALT_SLOTS.indexOf(i);
       if (k >= 0) {
-        // Atlas row 4: board project faces in columns 0-4, hole-card faces in 5-6.
-        const face =
-          k >= 2 ? (k - 2 < opts.projectFaces.length ? PROJECT_FACE + (k - 2) : -1) : k < opts.holeFaces.length ? PROJECT_FACE + 5 + k : -1;
-        faces.push(face >= 0 ? face : dealt[k]);
+        faces.push(k < opts.faces.length ? PROJECT_FACE + k : opts.dealt[k]);
         this.dealtIndex[i] = k;
       } else faces.push(rest[r++]);
     }
     for (let i = 0; i < N * 3; i++) this.jitter[i] = Math.random() * 2 - 1;
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const atlas = createCardAtlas(lite ? 128 : 224, accent, Math.min(8, maxAniso), [
-      ...Array.from({ length: 5 }, (_, i) => opts.projectFaces[i] ?? null),
-      ...opts.holeFaces.slice(0, 2),
-    ]);
-    this.cards = createCards(faces, atlas, accentColor);
+    // Opened cards get big on screen, so faces are drawn larger (14 × 288 px stays under the 4096 px texture limit).
+    const atlas = createCardAtlas(lite ? 192 : 288, opts.accent, Math.min(8, maxAniso), opts.faces.slice(0, DEALT));
+    this.cards = createCards(faces, atlas);
     this.scene.add(this.cards.mesh);
 
-    this.dust = createDust(this.cfg.dust, new THREE.Color('#d9dbe0'));
+    this.dust = createDust(lite ? 140 : 380, new THREE.Color('#d9dbe0'));
     this.dust.uniforms.uBokeh.value = lite ? 0 : 1;
     this.dust.uniforms.uPixelRatio.value = this.dpr;
     this.scene.add(this.dust.points);
-
-    this.grid = createGridFloor(new THREE.Color('#3a3d44'));
-    this.scene.add(this.grid);
 
     this.resize();
     document.addEventListener('visibilitychange', this.onVisibility);
     canvas.addEventListener('pointermove', this.onPointerMove);
     canvas.addEventListener('pointerleave', this.onPointerLeave);
     canvas.addEventListener('click', this.onClick);
-    if (opts.staticMode) {
-      this.p = this.targetP = TL.staticFrame;
-      this.dealT = DEAL.end;
-    }
+    if (opts.staticMode) this.dealT = DEAL.end;
+    else this.opts.onSound?.('shuffle');
+    this.syncRunning();
     this.frame();
   }
 
   /* ── Public API ───────────────────────────────────────────────────────── */
-
-  setProgress(p: number) {
-    this.targetP = clamp01(p);
-  }
 
   /** Normalised pointer, -1..1 on both axes. Adds a gentle parallax tilt. */
   setPointer(x: number, y: number) {
     this.pointer.set(x, y);
   }
 
-  /** Monte Carlo results arrived from the worker → build the particle plot. */
-  setSimulation(sim: DealResult) {
-    this.sim = sim;
-    this.buildParticles();
-    if (this.opts.staticMode) this.frame();
+  /** Where the opened card should sit on screen. */
+  setShowcase(frame: ShowcaseFrame | null) {
+    this.showcase = frame;
+    if (!this.running) this.frame();
   }
 
-  /** Gather the cards up and deal again from the top. */
+  /** Gather the cards up and deal again. */
   redeal() {
     if (this.opts.staticMode) return;
     this.focusIdx = -1;
-    this.focusK = -1;
-    this.focusP = 0;
+    this.openS.fill(0);
+    this.turnS.fill(0);
+    this.anyOpen = 0;
     this.dealT = 0;
+    this.opts.onSound?.('shuffle');
   }
 
-  /** Seconds into the deal (DEAL.end = fully dealt). */
-  getDealT() {
-    return this.dealT;
-  }
-
-  /** Zoom the camera in on board card `i`, or back out with -1. */
+  /**
+   * Open dealt card `i` (0..6): glide to the centre, turn edge-on, then `onFlipped(i)`.
+   * Close with -1: the card turns back to face the viewer and returns to the table.
+   */
   setFocus(i: number) {
-    const k = i >= 0 && i < 5 ? i + 2 : -1;
-    this.focusIdx = k;
-    if (k >= 0) {
-      const d = this.dealtPose(k);
-      if (this.focusK < 0 || this.focusP === 0) this.focusPoint.set(d.x, d.y, d.z);
-      this.focusK = k;
-    }
-    if (this.opts.staticMode || !this.running) {
-      this.focusP = k >= 0 ? 1 : 0;
-      if (k >= 0) this.focusPoint.set(this.dealtPose(k).x, this.dealtPose(k).y, this.dealtPose(k).z);
-      else this.focusK = -1;
-      this.frame();
-    }
+    this.focusIdx = i >= 0 && i < DEALT ? i : -1;
+    if (this.focusIdx >= 0) this.setHover(-1);
+    if (this.opts.staticMode || !this.running) this.settleNow();
   }
 
-  /** Called when the hero scrolls in/out of view. */
+  /**
+   * While the HTML card stands in at the centre, switch which 3D card it stands for.
+   * Both moves happen out of sight: the old card (edge-on, invisible) goes straight
+   * back to its place on the table, which is dimmed, and the new one takes its spot.
+   */
+  swapFocus(i: number) {
+    const prev = this.focusIdx;
+    if (prev >= 0) {
+      this.openS[prev] = 0;
+      this.turnS[prev] = 0;
+    }
+    this.focusIdx = i;
+    this.openS[i] = 1;
+    this.turnS[i] = 1;
+    if (this.opts.staticMode || !this.running) this.settleNow();
+  }
+
+  private settleNow() {
+    for (let k = 0; k < DEALT; k++) {
+      const on = k === this.focusIdx ? 1 : 0;
+      this.openS[k] = on;
+      this.turnS[k] = on;
+    }
+    this.anyOpen = this.focusIdx >= 0 ? 1 : 0;
+    this.frame();
+    if (this.focusIdx >= 0) this.opts.onFlipped?.(this.focusIdx);
+  }
+
+  /** Pause rendering while the page isn't visible. */
   setActive(active: boolean) {
     this.wantRunning = active;
     this.syncRunning();
@@ -268,8 +258,7 @@ export class HeroScene {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.computeLayout();
-    if (this.particles) this.particles.setStarts(this.computeStarts(this.particles.points.geometry.attributes.position.count));
-    if (this.opts.staticMode || !this.running) this.frame();
+    if (!this.running) this.frame();
   }
 
   dispose() {
@@ -281,7 +270,6 @@ export class HeroScene {
     c.removeEventListener('pointerleave', this.onPointerLeave);
     c.removeEventListener('click', this.onClick);
     this.cards.dispose();
-    this.particles?.dispose();
     this.dust.dispose();
     this.renderer.dispose();
   }
@@ -306,40 +294,38 @@ export class HeroScene {
   private loop = () => {
     if (!this.running) return;
     this.raf = requestAnimationFrame(this.loop);
-    const dt = Math.min(this.clock.getDelta(), 1 / 20);
+    // The deal follows real time even on slow frames; motion smoothing uses a capped step.
+    const raw = Math.min(this.clock.getDelta(), 0.25);
+    const dt = Math.min(raw, 1 / 20);
     this.time += dt;
-    // Exponential smoothing: frame-rate independent "ease toward target".
-    const k = 1 - Math.exp(-dt * 6);
-    this.p += (this.targetP - this.p) * k;
     this.pointerS.lerp(this.pointer, 1 - Math.exp(-dt * 3));
     if (this.dealT < DEAL.end) {
       const prev = this.dealT;
-      this.dealT = Math.min(DEAL.end, this.dealT + dt);
+      this.dealT = Math.min(DEAL.end, this.dealT + raw);
       const crossed = (at: number) => prev < at && this.dealT >= at;
-      // A quick riffle as the deck spreads, then one snap per dealt card and one per flip.
-      for (const at of [0.04, 0.12, 0.2, 0.28, 0.36]) if (crossed(at)) this.opts.onSound?.('deal');
-      for (const w of DEAL.deal) if (crossed(w[0] + 0.05)) this.opts.onSound?.('deal');
-      for (const w of DEAL.flip) if (w && crossed(w[0])) this.opts.onSound?.('flip');
+      for (const w of DEAL.deal) if (crossed(w[0] + 0.02)) this.opts.onSound?.('deal');
+      for (const w of DEAL.flip) if (w && crossed(w[0] + 0.05)) this.opts.onSound?.('flip');
     }
-    for (let k = 0; k < 7; k++) {
-      this.hoverS[k] += ((k === this.hoverK ? 1 : 0) - this.hoverS[k]) * (1 - Math.exp(-dt * 12));
+    const kh = 1 - Math.exp(-dt * 12);
+    for (let k = 0; k < DEALT; k++) {
+      this.hoverS[k] += ((k === this.hoverK ? 1 : 0) - this.hoverS[k]) * kh;
+      // Open: glide in, then turn. Close: turn back, then glide home. Fixed speeds, so timing is predictable.
+      if (k === this.focusIdx) {
+        if (this.openS[k] < 1) this.openS[k] = Math.min(1, this.openS[k] + dt / TRAVEL);
+        else if (this.turnS[k] < 1) {
+          this.turnS[k] = Math.min(1, this.turnS[k] + dt / TURN);
+          if (this.turnS[k] === 1) this.opts.onFlipped?.(k);
+        }
+      } else if (this.turnS[k] > 0) this.turnS[k] = Math.max(0, this.turnS[k] - dt / TURN);
+      else if (this.openS[k] > 0) this.openS[k] = Math.max(0, this.openS[k] - dt / TRAVEL);
     }
-    // Zoom: ease focusP toward 0/1 and glide the focus point between cards.
-    const fT = this.focusIdx >= 0 ? 1 : 0;
-    if (this.focusP !== fT) {
-      this.focusP += Math.sign(fT - this.focusP) * Math.min(Math.abs(fT - this.focusP), dt / 0.7);
-      if (this.focusP === 0) this.focusK = -1;
-    }
-    if (this.focusK >= 0) {
-      const d = this.dealtPose(this.focusK);
-      this._pb.set(d.x, d.y, d.z);
-      this.focusPoint.lerp(this._pb, 1 - Math.exp(-dt * 6));
-    }
+    const da = (this.focusIdx >= 0 ? 1 : 0) - this.anyOpen;
+    if (da) this.anyOpen += Math.sign(da) * Math.min(Math.abs(da), dt / 0.45);
     if (this.pointerInCanvas) this.pick();
     this.frame();
   };
 
-  /* ── Picking: which board card is under the pointer? ──────────────────── */
+  /* ── Picking ──────────────────────────────────────────────────────────── */
 
   private onPointerMove = (e: PointerEvent) => {
     const r = this.renderer.domElement.getBoundingClientRect();
@@ -355,32 +341,29 @@ export class HeroScene {
 
   private onClick = (e: MouseEvent) => {
     this.onPointerMove(e as PointerEvent);
-    this.pick();
-    const p = this.p;
-    if (p < TL.interactive[0] || p > TL.interactive[1]) return;
-    if (this.hoverK >= 0 && this.hoverK < 2) return this.opts.onHoleClick?.(this.hoverK);
-    this.opts.onCardClick?.(this.hoverK >= 2 ? this.hoverK - 2 : -1);
+    this.opts.onCardClick?.(this.hit());
   };
 
-  private pick() {
-    const p = this.p;
-    if (p < TL.interactive[0] || p > TL.interactive[1] || !this.cards.mesh.visible) return this.setHover(-1);
+  /** The dealt card under the pointer, or -1. */
+  private hit(): number {
     this.raycaster.setFromCamera(this.ndc, this.camera);
     // Instance matrices change every frame, so the cached bounding sphere would be stale.
     this.cards.mesh.boundingSphere = null;
-    const hit = this.raycaster.intersectObject(this.cards.mesh, false)[0];
-    const k = hit?.instanceId !== undefined ? this.dealtIndex[hit.instanceId] : -1;
-    const ok =
-      k >= 0 &&
-      this.dealT >= DEAL.deal[k][1] &&
-      (k < 2 ? k < this.opts.holeFaces.length : k - 2 < this.opts.projectFaces.length);
-    this.setHover(ok ? k : -1);
+    const h = this.raycaster.intersectObject(this.cards.mesh, false)[0];
+    const k = h?.instanceId !== undefined ? this.dealtIndex[h.instanceId] : -1;
+    return k >= 0 && this.dealT >= DEAL.deal[k][1] ? k : -1;
+  }
+
+  private pick() {
+    const over = this.hit();
+    this.setHover(this.focusIdx >= 0 ? -1 : over);
+    this.renderer.domElement.style.cursor = over >= 0 && over !== this.focusIdx ? 'pointer' : '';
   }
 
   private setHover(k: number) {
     if (k === this.hoverK) return;
     this.hoverK = k;
-    this.renderer.domElement.style.cursor = k >= 0 ? 'pointer' : '';
+    this.opts.onHover?.(k);
     if (this.opts.staticMode) {
       this.hoverS.fill(0);
       if (k >= 0) this.hoverS[k] = 1;
@@ -389,114 +372,52 @@ export class HeroScene {
   }
 
   private frame() {
-    const p = this.p;
-    const t = this.time;
-    this.updateCamera(p);
-    this.updateCards(p, t);
-    this.updateParticles(p, t);
-
-    const g = smooth(seg(p, ...TL.grid)) * 0.6;
-    (this.grid.material as THREE.LineBasicMaterial).opacity = g;
-    this.grid.visible = g > 0.001;
-
+    this.updateCamera();
+    this.updateCards(this.time);
     const du = this.dust.uniforms;
-    du.uTime.value = t;
-    du.uFocus.value = this._cp.distanceTo(this._ct);
-    du.uOpacity.value = 1 - 0.6 * seg(p, 0.12, 0.3);
-
+    du.uTime.value = this.time;
+    du.uFocus.value = this.camera.position.distanceTo(this._ct);
+    du.uOpacity.value = 1 - 0.5 * easeInOut(this.anyOpen);
     this.renderer.render(this.scene, this.camera);
-    this.opts.onFrame?.(p, this.dealT);
+    this.opts.onFrame?.(this.dealT);
   }
 
   /* ── Layout & camera ──────────────────────────────────────────────────── */
 
   private computeLayout() {
     const aspect = this.camera.aspect;
-    const portrait = aspect < 1;
+    const portrait = aspect < 0.95;
     const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
-    const hw = 5.6 * tanHalf * aspect; // visible half-width (world units) at the deal distance
-    let dist: number;
-    let ox = 0;
-    if (portrait) {
-      // Pull the camera back on narrow screens so the 5-card board still fits.
-      dist = Math.max(1, 2.15 / hw);
-    } else {
-      // Landscape: the board must sit LEFT of the equity panel (CSS: min(380px, 34vw) + gutter).
-      // Work in normalised screen x (-1 left … 1 right), then convert to world units.
-      const W = this.renderer.domElement.clientWidth || window.innerWidth;
-      const panel = (Math.min(380, 0.34 * W) + 80) / W;
-      const left = -0.94;
-      const right = 1 - 2 * panel;
-      const boardWidth = 3.75; // 5 cards incl. spacing and tilt
-      dist = Math.max(1, boardWidth / ((right - left) * hw));
-      ox = ((left + right) / 2) * hw * dist;
-    }
-    this.layout = {
-      ox,
-      // Landscape: name sits above the board. Portrait: name above, panel below.
-      oy: portrait ? 0.35 : -0.38,
-      dist,
-    };
+    const hw = CAM_Z * tanHalf * aspect; // visible half-width at the table, before scaling
+    // Half the width the cards need; pull the camera back until it fits.
+    const need = portrait ? 2 * 0.74 + CARD.w / 2 + 0.08 : (6 * STEP + HAND_GAP) / 2 + CARD.w / 2 + 0.1;
+    const dist = Math.max(1, need / ((portrait ? 0.94 : 0.9) * hw));
+    this.layout = { ox: 0, oy: portrait ? -0.12 : -0.22, dist, portrait };
+    // Fog starts just behind the table, wherever the camera ended up.
+    const fog = this.scene.fog as THREE.Fog;
+    fog.near = CAM_Z * dist + 1.5;
+    fog.far = fog.near + 12;
   }
 
-  private keyframes(): Keyframe[] {
-    return [
-      { p: 0.0, pos: [0, 0.0, 5.6], target: [0, -0.1, 0] }, // the dealt board
-      { p: 0.12, pos: [0, 0.0, 5.6], target: [0, -0.1, 0] },
-      { p: 0.22, pos: [0.7, 0.7, 7.0], target: [0, 0, 0] },
-      { p: 0.42, pos: [2.7, 1.15, 6.1], target: [0, -0.05, 0] },
-      { p: 0.5, pos: [2.2, 1.6, 6.3], target: [0, -0.15, 0] },
-      { p: 0.75, pos: [0.4, 3.6, 5.0], target: [0, FLOOR_Y, -0.6] },
-      { p: 1.0, pos: [0, 4.6, 3.3], target: [0, FLOOR_Y, -1.8] },
-    ];
-  }
-
-
-  private updateCamera(p: number) {
-    const kf = this.keyframes();
-    let i = 0;
-    while (i < kf.length - 2 && p > kf[i + 1].p) i++;
-    const a = kf[i];
-    const b = kf[i + 1];
-    const t = easeInOut(seg(p, a.p, b.p));
-    const target = this._ct.set(lerp(a.target[0], b.target[0], t), lerp(a.target[1], b.target[1], t), lerp(a.target[2], b.target[2], t));
-    const pos = this._cp.set(lerp(a.pos[0], b.pos[0], t), lerp(a.pos[1], b.pos[1], t), lerp(a.pos[2], b.pos[2], t));
-    // Narrow screens: scale the camera's distance from its target.
-    const d = this.layout.dist;
-    pos.sub(target).multiplyScalar(d).add(target);
-    // Zoom in on a clicked board card: the card sits left of the panel (desktop) or above it (phone).
-    if (this.focusP > 0) {
-      const e = easeInOut(this.focusP);
-      const portrait = this.camera.aspect < 1;
-      // Look at a point just beside the card, from straight in front of it.
-      const look = this._v.copy(this.focusPoint).add(portrait ? this._pb.set(0, -0.55, 0) : this._pb.set(0.62, 0, 0));
-      target.lerp(look, e);
-      pos.lerp(look.add(this._pb.set(0, 0, portrait ? 3.6 : 2.3)), e);
-    }
-    // Mouse parallax (fades out once we're looking down at the floor, and while zoomed in).
-    const par = (1 - 0.7 * seg(p, 0.6, 0.85)) * (1 - 0.75 * easeInOut(this.focusP));
-    pos.x += this.pointerS.x * 0.22 * par;
-    pos.y += this.pointerS.y * 0.14 * par;
-    this.camera.position.copy(pos);
+  private updateCamera() {
+    const target = this._ct.set(0, -0.06, 0);
+    const par = 1 - 0.85 * easeInOut(this.anyOpen);
+    this.camera.position.set(this.pointerS.x * 0.22 * par, this.pointerS.y * 0.14 * par, CAM_Z * this.layout.dist);
     this.camera.lookAt(target);
+    this.camera.updateMatrixWorld();
   }
 
-  /* ── Cards ────────────────────────────────────────────────────────────── */
+  /* ── Card poses ───────────────────────────────────────────────────────── */
 
   private stackPose(i: number, t: number, outP: THREE.Vector3, outQ: THREE.Quaternion) {
-    const { ox: deckX, oy: deckY } = this.layout;
-    this._e.set(
-      -0.32 + Math.sin(t * 0.21) * 0.08 - this.pointerS.y * 0.22,
-      Math.PI + Math.sin(t * 0.27) * 0.62 + this.pointerS.x * 0.35,
-      0.12,
-      'XYZ',
-    );
+    const { ox, oy } = this.layout;
+    this._e.set(-0.32 + Math.sin(t * 0.21) * 0.08 - this.pointerS.y * 0.22, Math.PI + Math.sin(t * 0.27) * 0.62 + this.pointerS.x * 0.35, 0.12, 'XYZ');
     outQ.setFromEuler(this._e);
     const j = i * 3;
     outP.set(this.jitter[j] * 0.008, this.jitter[j + 1] * 0.008, (i - 25.5) * 0.0055).applyQuaternion(outQ);
-    outP.x += deckX;
-    outP.y += deckY + Math.sin(t * 0.8) * 0.04;
-    this._qd.setFromAxisAngle(this._x.set(0, 0, 1), this.jitter[j + 2] * 0.012);
+    outP.x += ox;
+    outP.y += oy + 0.9 + Math.sin(t * 0.8) * 0.04;
+    this._qd.setFromAxisAngle(this._z, this.jitter[j + 2] * 0.012);
     outQ.multiply(this._qd);
   }
 
@@ -508,55 +429,81 @@ export class HeroScene {
     const { ox, oy } = this.layout;
     const a = this.fanAngle(i);
     const R = 2.3;
-    outP.set(ox + Math.sin(a) * R, oy + 0.1 - R + Math.cos(a) * R, -1.4 + i * 0.003);
-    this._e.set(0, Math.PI, -a, 'ZYX'); // flip face-down, then lean along the arc
+    outP.set(ox + Math.sin(a) * R, oy + 0.95 - R + Math.cos(a) * R, -1.4 + i * 0.003);
+    this._e.set(0, Math.PI, -a, 'ZYX'); // face down, leaning along the arc
     outQ.setFromEuler(this._e);
   }
 
-  private dealtPose(k: number): { x: number; y: number; z: number; rz: number } {
-    const { ox, oy } = this.layout;
-    if (k < 2) return { x: ox + (k === 0 ? -0.37 : 0.37), y: oy - 0.76, z: 0.12, rz: BOARD_TILT[k] };
-    const b = k - 2;
-    return { x: ox + (b - 2) * 0.74, y: oy + 0.4, z: 0, rz: BOARD_TILT[k] };
+  /** Where dealt card k rests on the table. */
+  private tablePose(k: number): { x: number; y: number; z: number; rz: number } {
+    const { ox, oy, portrait } = this.layout;
+    if (portrait) {
+      if (k < 2) return { x: ox + (k === 0 ? -0.38 : 0.38), y: oy - 0.56, z: 0.05, rz: TILT[k] };
+      return { x: ox + (k - 4) * 0.74, y: oy + 0.5, z: 0, rz: TILT[k] };
+    }
+    const slot = k < 2 ? k : k + HAND_GAP / STEP;
+    const mid = (6 + HAND_GAP / STEP) / 2;
+    return { x: ox + (slot - mid) * STEP, y: oy, z: k < 2 ? 0.05 : 0, rz: TILT[k] };
   }
 
-  private updateCards(p: number, t: number) {
-    const mesh = this.cards.mesh;
-    const dissolve = seg(p, ...TL.dissolve);
-    this.cards.uniforms.uDissolve.value = dissolve;
-    mesh.visible = dissolve < 1;
-    if (!mesh.visible) return;
+  /**
+   * The opened card's pose: at the showcase spot, facing the camera, turned
+   * `turn` × 90° about its vertical axis. Built in camera space, so it can't clip,
+   * and it lines up exactly with the HTML card that takes over.
+   */
+  private showcasePose(turn: number, outP: THREE.Vector3, outQ: THREE.Quaternion) {
+    const c = this.renderer.domElement;
+    const W = c.clientWidth || window.innerWidth;
+    const H = c.clientHeight || window.innerHeight;
+    const f = this.showcase ?? { cx: W / 2, cy: H / 2, h: H * 0.8 };
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const D = CARD.h / (2 * tanHalf * (f.h / H));
+    const halfH = D * tanHalf;
+    outP.set(((f.cx / W) * 2 - 1) * halfH * this.camera.aspect, -((f.cy / H) * 2 - 1) * halfH, -D).applyMatrix4(this.camera.matrixWorld);
+    outQ.copy(this.camera.quaternion);
+    this._qd.setFromAxisAngle(this._y, turn * (Math.PI / 2));
+    outQ.multiply(this._qd);
+  }
 
+  private updateCards(t: number) {
+    const mesh = this.cards.mesh;
+    const dim = this.cards.dim.array as Float32Array;
     const dt = this.dealT;
     const fan = seg(dt, ...DEAL.fan);
     const away = smooth(seg(dt, ...DEAL.undealtAway));
+    const open = easeInOut(this.anyOpen);
     for (let i = 0; i < N; i++) {
       const k = this.dealtIndex[i];
       const pos = this._pa;
       const q = this._qa;
+      let dimV = open;
       if (k >= 0 && dt >= DEAL.deal[k][0]) {
-        // Being dealt (or already dealt): arc from the fan to its slot.
-        // Hole cards land face-up; board cards land face-down and flip when clicked.
+        // Arc from the fan to the table. Hand cards land face up; board cards land face down, then turn over.
         this.fanPose(i, this._pb, this._qb);
         const e = easeInOut(seg(dt, ...DEAL.deal[k]));
-        const d = this.dealtPose(k);
+        const d = this.tablePose(k);
         const fw = DEAL.flip[k];
-        const f = fw ? easeInOut(seg(dt, ...fw)) : 1;
-        const ryEnd = k < 2 ? 0 : Math.PI * (1 - f);
-        const z = k === this.focusK ? easeInOut(this.focusP) : 0;
-        // While zoomed in, every other dealt card sinks back into the dark.
-        const away = this.focusK >= 0 && k !== this.focusK ? easeInOut(this.focusP) : 0;
+        const fl = fw ? easeInOut(seg(dt, ...fw)) : 1;
+        const ryEnd = k < 2 ? 0 : Math.PI * (1 - fl);
+        const h = this.hoverS[k];
         pos.set(lerp(this._pb.x, d.x, e), lerp(this._pb.y, d.y, e), lerp(this._pb.z, d.z, e));
-        pos.z += Math.sin(Math.PI * e) * 0.9 + Math.sin(Math.PI * f) * 0.4 + this.hoverS[k] * 0.1 * (1 - z) + z * 0.12 - away * 4.5;
-        pos.y += Math.sin(Math.PI * e) * 0.15 + Math.sin(t * 0.9 + k) * 0.012 * e * (1 - z) + this.hoverS[k] * 0.04 * (1 - z);
-        if (away > 0) {
-          // Spread outward from the focused card and sink, clearing the shot.
-          const fx = this.dealtPose(this.focusK).x;
-          pos.x += Math.sign(pos.x - fx || 1) * away * 1.6;
-          pos.y -= away * 0.6;
-        }
-        this._e.set(0, lerp(Math.PI, ryEnd, e), lerp(lerp(-this.fanAngle(i), d.rz, e), 0, z), 'ZYX');
+        pos.z += Math.sin(Math.PI * e) * 0.9 + Math.sin(Math.PI * fl) * 0.4 + h * 0.16;
+        pos.y += Math.sin(Math.PI * e) * 0.15 + Math.sin(t * 0.9 + k) * 0.01 * e + h * 0.07;
+        this._e.set(-h * 0.06, lerp(Math.PI, ryEnd, e), lerp(-this.fanAngle(i), d.rz * (1 - h), e), 'ZYX');
         q.setFromEuler(this._e);
+
+        const o = easeInOut(this.openS[k]);
+        if (o > 0) {
+          // Lift toward the viewer on a gentle arc into the showcase spot, then turn edge-on.
+          this.showcasePose(this.turnS[k] * this.turnS[k], this._pc, this._qc);
+          pos.lerp(this._pc, o);
+          pos.z += Math.sin(Math.PI * o) * 0.3;
+          q.slerp(this._qc, o);
+        }
+        // The rest dim and sink back while a card is open, so the opened one stands alone.
+        dimV = open * (1 - o);
+        pos.z -= dimV * 3.2;
+        pos.y -= dimV * 0.45;
       } else {
         const sf = smooth(clamp01(fan * 1.3 - (i / N) * 0.3));
         this.stackPose(i, t, pos, q);
@@ -566,92 +513,21 @@ export class HeroScene {
           q.slerp(this._qb, sf);
         }
         if (k < 0 && away > 0) {
+          // The rest of the deck sinks away once the deal is done.
           pos.y -= away * 3.4;
           pos.z -= away * 1.6;
           pos.x *= 1 + away * 0.3;
-          this._qd.setFromAxisAngle(this._x.set(1, 0, 0), away * 0.9);
+          this._qd.setFromAxisAngle(this._pc.set(1, 0, 0), away * 0.9);
           q.premultiply(this._qd);
         }
       }
+      dim[i] = dimV;
+      // Once the leftover deck has sunk out of the shot, stop drawing it.
+      this._s.setScalar(k < 0 && away >= 1 ? 0 : 1);
       this._m.compose(pos, q, this._s);
       mesh.setMatrixAt(i, this._m);
     }
     mesh.instanceMatrix.needsUpdate = true;
-  }
-
-  /* ── Particles (Monte Carlo convergence plot) ─────────────────────────── */
-
-  private buildParticles() {
-    const sim = this.sim;
-    if (!sim) return;
-    this.particles?.dispose();
-    if (this.particles) this.scene.remove(this.particles.points);
-
-    const { paths, samples, estimates, truth } = sim;
-    const nTruth = this.cfg.truthParticles;
-    const count = paths * samples + nTruth;
-    const targets = new Float32Array(count * 3);
-    const kinds = new Float32Array(count);
-    const X0 = -2.6, XW = 5.2, YK = 5.5, YMAX = 1.45, Z0 = 2.6;
-
-    for (let j = 0; j < paths; j++) {
-      for (let s = 0; s < samples; s++) {
-        const idx = j * samples + s;
-        const f = s / (samples - 1);
-        const err = estimates[idx] - truth;
-        targets[idx * 3] = X0 + f * XW + (Math.random() - 0.5) * 0.01;
-        targets[idx * 3 + 1] = YMAX * Math.tanh((err * YK) / YMAX); // soft clamp: wild early estimates bend in, not pile up
-        targets[idx * 3 + 2] = ((j + 0.5) / paths - 0.5) * Z0 * (1 - 0.82 * Math.sqrt(f));
-      }
-    }
-    for (let q = 0; q < nTruth; q++) {
-      const idx = paths * samples + q;
-      targets[idx * 3] = X0 + (q / (nTruth - 1)) * XW;
-      targets[idx * 3 + 1] = 0;
-      targets[idx * 3 + 2] = 0;
-      kinds[idx] = 1;
-    }
-
-    this.particles = createParticles(
-      this.computeStarts(count),
-      targets,
-      kinds,
-      { base: new THREE.Color('#e6e4dc'), accent: new THREE.Color(this.opts.accent) },
-      this.opts.lite ? 22 : 18,
-    );
-    this.particles.uniforms.uPixelRatio.value = this.dpr;
-    this.scene.add(this.particles.points);
-  }
-
-  /** Random points on the faces of the 7 dealt cards (where the dissolve "releases" them). */
-  private computeStarts(count: number): Float32Array {
-    const out = new Float32Array(count * 3);
-    const v = this._pa;
-    for (let i = 0; i < count; i++) {
-      const k = i % 7;
-      const d = this.dealtPose(k);
-      this._e.set(0, 0, d.rz, 'ZYX');
-      this._qa.setFromEuler(this._e);
-      this._pb.set(d.x, d.y, d.z);
-      this._m.compose(this._pb, this._qa, this._s);
-      v.set((Math.random() - 0.5) * CARD.w, (Math.random() - 0.5) * CARD.h, 0).applyMatrix4(this._m);
-      out[i * 3] = v.x;
-      out[i * 3 + 1] = v.y;
-      out[i * 3 + 2] = v.z;
-    }
-    return out;
-  }
-
-  private updateParticles(p: number, t: number) {
-    const ps = this.particles;
-    if (!ps) return;
-    const u = ps.uniforms;
-    const visible = p >= TL.particlesIn[0];
-    ps.points.visible = visible;
-    if (!visible) return;
-    u.uTime.value = t;
-    u.uMorph.value = seg(p, ...TL.morph);
-    u.uFlatten.value = smooth(seg(p, ...TL.flatten));
-    u.uOpacity.value = seg(p, ...TL.particlesIn) * (1 - 0.65 * seg(p, ...TL.particlesOut));
+    this.cards.dim.needsUpdate = true;
   }
 }

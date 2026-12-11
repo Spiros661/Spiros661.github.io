@@ -1,4 +1,4 @@
-/** A live hh:mm:ss clock in a given IANA time zone (e.g. Australia/Adelaide). */
+/** A live hh:mm:ss clock in a given IANA time zone (e.g. Australia/Adelaide). Stops once `timeEl` leaves the page. */
 export function startClock(timeEl: HTMLTimeElement, tzEl: HTMLElement | null, timeZone: string) {
   const time = new Intl.DateTimeFormat('en-GB', {
     timeZone,
@@ -9,6 +9,7 @@ export function startClock(timeEl: HTMLTimeElement, tzEl: HTMLElement | null, ti
   });
   const zone = new Intl.DateTimeFormat('en-AU', { timeZone, timeZoneName: 'short' });
   const tick = () => {
+    if (!timeEl.isConnected) return;
     const now = new Date();
     timeEl.textContent = time.format(now);
     timeEl.dateTime = now.toISOString();

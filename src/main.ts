@@ -1,36 +1,69 @@
+/**
+ * One screen: seven cards on a table. Click a card (or pick it from the dock)
+ * and it glides to the centre and flips over: the details are on its back.
+ * Esc, × or a click on the table turns it back; ← / → flip to the next card,
+ * and 1–7 open one directly.
+ */
 import './styles/main.css';
-import { contact, hero as heroContent, projects, shown, site } from './content';
-import { HeroOverlay } from './hero/overlay';
+import { cards, isPlaceholder, site, table } from './content';
 import type { HeroScene } from './hero/scene';
-import { SIM, TL } from './hero/timeline';
-import { startClock } from './lib/clock';
-import { parseCard } from './lib/equity';
+import { DEAL } from './hero/timeline';
+import { parseCard } from './lib/cards';
 import { initSound, play, setSoundEnabled, soundEnabled } from './lib/sound';
-import { runDeal } from './lib/equityClient';
-import { initScroll, refreshScroll } from './scroll';
-import { renderPage, warnPlaceholders } from './sections/render';
+import { esc, hydrateDetails, pip, renderDetails } from './ui/details';
 
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const lite =
-  matchMedia('(max-width: 760px), (pointer: coarse)').matches || (navigator.hardwareConcurrency ?? 8) <= 4;
+const lite = matchMedia('(max-width: 760px), (pointer: coarse)').matches || (navigator.hardwareConcurrency ?? 8) <= 4;
 
-/* 1. Static layout + content (fast first paint; no Three.js yet) */
-renderPage();
+const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
+const app = $('#app');
+const flip = $('#flip');
+const flipcard = $('#flipcard');
+const panelBody = $('#panel-body');
+const dock = $('#dock');
+
+/* ── Static markup ──────────────────────────────────────────────────────── */
+
+$('#intro').innerHTML = `
+  <p class="intro__kicker mono">${esc(table.kicker)}</p>
+  <h1 class="intro__name">${esc(table.name)}</h1>
+  <p class="intro__line">${esc(table.oneLiner)}</p>`;
+
+$('#tools').innerHTML = `
+  <button type="button" class="tool" data-redeal>${esc(table.redealLabel)} <span aria-hidden="true">↻</span></button>
+  <button type="button" class="tool tool--icon" data-sound aria-pressed="true">
+    <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 8h3l4-3.5v11L6 12H3z" fill="currentColor"/><path class="sound-on" d="M13 7.2a4 4 0 0 1 0 5.6M15.2 5a7 7 0 0 1 0 10" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round"/><path class="sound-off" d="M13 7.5l5 5M18 7.5l-5 5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+  </button>`;
+
+const hand = [...cards.slice(0, 5).map((c) => pip(c.code))].join(' ');
+$('#hint').innerHTML = `<span class="hint__pick">${esc(table.hint)}</span><span class="hint__hand">${hand} <span class="dim">·</span> ${esc(
+  table.handLabel,
+)}</span>`;
+
+dock.innerHTML = cards
+  .map(
+    (c, i) => `<button type="button" class="dock__btn${i === 2 ? ' dock__btn--board' : ''}" data-card="${i}" aria-haspopup="dialog">
+      ${pip(c.code)}<span class="dock__name">${esc(c.face)}</span></button>`,
+  )
+  .join('');
+
+const year = new Date().getFullYear();
+$('#foot').innerHTML = `${
+  site.quietLink ? `<a href="${esc(site.quietLink)}" class="foot__quiet">©</a>` : '©'
+} ${year} ${esc(site.name)}`;
+
 if (import.meta.env.DEV) {
-  document.documentElement.classList.add('dev');
-  warnPlaceholders();
+  for (const c of cards)
+    for (const b of c.blocks)
+      if (b.type === 'links') for (const l of b.items) if (isPlaceholder(l.url)) console.warn(`[placeholder] ${c.id}: ${l.label}`);
 }
 
-const heroEl = document.getElementById('top')!;
-const overlay = new HeroOverlay(document.getElementById('hero-overlay')!, reduced);
-if (reduced) heroEl.classList.add('is-static');
-overlay.update(reduced ? TL.staticFrame : 0);
+/* ── Sound ──────────────────────────────────────────────────────────────── */
 
-/* Card sounds: header toggle, unlocked by the visitor's first click/tap/key. */
 initSound();
-const soundBtn = document.querySelector<HTMLButtonElement>('[data-sound]')!;
+const soundBtn = $<HTMLButtonElement>('[data-sound]');
 const syncSoundBtn = () => {
-  const label = soundEnabled() ? heroContent.soundOnLabel : heroContent.soundOffLabel;
+  const label = soundEnabled() ? table.soundOnLabel : table.soundOffLabel;
   soundBtn.setAttribute('aria-pressed', String(soundEnabled()));
   soundBtn.setAttribute('aria-label', label);
   soundBtn.title = label;
@@ -42,44 +75,156 @@ soundBtn.addEventListener('click', () => {
   play('click');
 });
 
-startClock(
-  document.querySelector<HTMLTimeElement>('[data-clock]')!,
-  document.querySelector<HTMLElement>('[data-clock-tz]'),
-  contact.timeZone,
-);
+/* ── Open, flip, close ──────────────────────────────────────────────────── */
 
-/* 2. Real Monte Carlo numbers, computed in a Web Worker */
-const sim = lite ? SIM.lite : SIM.desktop;
-const deal = runDeal({
-  hole: heroContent.deal.hole,
-  board: heroContent.deal.board,
-  seed: SIM.seed,
-  trials: SIM.trials,
-  truthTrials: SIM.truthTrials,
-  paths: sim.paths,
-  trialsPerPath: sim.trialsPerPath,
-  samples: sim.samples,
-});
-deal
-  .then((d) => {
-    overlay.setData(d);
-    if (import.meta.env.DEV) console.info(`[equity] ${d.streets.map((e) => (e * 100).toFixed(1) + '%').join(' → ')} (${d.ms.toFixed(0)} ms)`);
-  })
-  .catch((e) => console.error('[equity]', e));
-
-/* 3. Scroll: Lenis + ScrollTrigger. Hero progress goes to the scene (or straight to the overlay). */
 let scene: HeroScene | null = null;
-let heroP = 0;
-initScroll({
-  reduced,
-  onHeroProgress: (p) => {
-    heroP = p;
-    if (scene) scene.setProgress(p);
-    else if (!reduced && !heroEl.classList.contains('is-static')) overlay.update(p);
-  },
-});
+/** The card the visitor asked for (-1 = none). */
+let focused = -1;
+/** The card whose back is on screen right now (-1 = none). */
+let showing = -1;
+let animating = false;
+let lastTrigger: HTMLElement | null = null;
 
-/* 4. The 3D hero: loaded after first paint so text shows instantly */
+/** Card proportions (matches the 3D cards: 2.5 × 3.5). */
+const RATIO = 0.64 / 0.896;
+
+/** Where the opened card sits: centred, as big as the screen comfortably allows. */
+function cardRect() {
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  const m = W < 760 ? 14 : 30;
+  let h = Math.min(H - 2 * m, 860);
+  let w = h * RATIO;
+  if (w > W - 2 * m) {
+    w = W - 2 * m;
+    h = w / RATIO;
+  }
+  return { cx: W / 2, cy: H / 2, w, h };
+}
+
+function layoutCard() {
+  const r = cardRect();
+  // The 3D card face is drawn 2.5% in from its edges, so the HTML card is inset to match.
+  const w = r.w * 0.95;
+  const h = r.h - r.w * 0.05;
+  Object.assign(flipcard.style, {
+    left: `${r.cx - w / 2}px`,
+    top: `${r.cy - h / 2}px`,
+    width: `${w}px`,
+    height: `${h}px`,
+  });
+  // Scale type with the card, so a big card on a big screen isn't mostly empty.
+  flipcard.style.setProperty('--u', `${Math.max(0.82, Math.min(1.12, r.w / 520))}`);
+  scene?.setShowcase({ cx: r.cx, cy: r.cy, h: r.h });
+}
+
+/** CSS perspective that matches the 3D camera (35° field of view), so the hand-off is seamless. */
+const persp = () => `perspective(${(window.innerHeight / (2 * Math.tan((17.5 * Math.PI) / 180))).toFixed(0)}px)`;
+
+function turn(from: number, to: number, ms: number, easing: string): Promise<void> {
+  if (reduced) return Promise.resolve();
+  const a = flipcard.animate([{ transform: `${persp()} rotateY(${from}deg)` }, { transform: `${persp()} rotateY(${to}deg)` }], {
+    duration: ms,
+    easing,
+    fill: 'forwards',
+  });
+  return a.finished.then(() => a.cancel());
+}
+
+function fill(i: number) {
+  const c = cards[i];
+  panelBody.innerHTML = renderDetails(c);
+  hydrateDetails(panelBody);
+  panelBody.scrollTop = 0;
+  const corner = pip(c.code);
+  $('#fc-tl').innerHTML = corner;
+  $('#fc-br').innerHTML = corner;
+  $('#fc-count').textContent = `${i + 1} / ${cards.length}`;
+  for (const d of [-1, 1]) $(`[data-step-label="${d}"]`).textContent = cards[(i + d + cards.length) % cards.length].face;
+}
+
+/** Second half of the flip: the card back turns in from edge-on. */
+async function showBack(i: number) {
+  showing = i;
+  fill(i);
+  flip.hidden = false;
+  play('flip');
+  animating = true;
+  await turn(-90, 0, 320, 'cubic-bezier(0.2, 0.75, 0.3, 1)');
+  animating = false;
+  if (showing === i) panelBody.querySelector<HTMLElement>('#panel-title')?.focus({ preventScroll: true });
+}
+
+function onFlipped(i: number) {
+  if (i === focused && showing !== i) void showBack(i);
+}
+
+async function open(i: number, trigger?: HTMLElement | null) {
+  if (animating || i < 0 || i >= cards.length || i === focused) return;
+  if (focused < 0) {
+    focused = i;
+    lastTrigger = trigger ?? (document.activeElement as HTMLElement | null);
+    app.classList.add('is-open');
+    layoutCard();
+    play('deal');
+    if (scene) scene.setFocus(i);
+    else void showBack(i);
+    return;
+  }
+  // Already open: spin the card over to the next one.
+  focused = i;
+  if (showing < 0) return scene?.setFocus(i); // still gliding in: retarget
+  animating = true;
+  await turn(0, 90, 180, 'cubic-bezier(0.5, 0, 0.9, 0.5)');
+  scene?.swapFocus(i);
+  animating = false;
+  await showBack(i);
+}
+
+async function close() {
+  if (animating || focused < 0) return;
+  focused = -1;
+  app.classList.remove('is-open');
+  if (showing >= 0) {
+    animating = true;
+    play('flip');
+    await turn(0, -90, 200, 'cubic-bezier(0.5, 0, 0.9, 0.5)');
+    flip.hidden = true;
+    showing = -1;
+    animating = false;
+  }
+  scene?.setFocus(-1);
+  window.setTimeout(() => play('deal'), 220);
+  lastTrigger?.focus({ preventScroll: true });
+  lastTrigger = null;
+}
+
+const step = (d: number) => open((focused + d + cards.length) % cards.length);
+
+dock.addEventListener('click', (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-card]');
+  if (b) void open(Number(b.dataset.card), b);
+});
+flipcard.addEventListener('click', (e) => {
+  const t = e.target as HTMLElement;
+  const s = t.closest<HTMLElement>('[data-step]');
+  if (s) return void step(Number(s.dataset.step));
+  if (t.closest('[data-close]')) void close();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') return void close();
+  if (focused >= 0 && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+    e.preventDefault();
+    return void step(e.key === 'ArrowRight' ? 1 : -1);
+  }
+  const n = Number(e.key);
+  if (n >= 1 && n <= cards.length) void open(n - 1);
+});
+window.addEventListener('resize', () => focused >= 0 && layoutCard());
+
+/* ── The 3D table ───────────────────────────────────────────────────────── */
+
 function hasWebGL() {
   try {
     const c = document.createElement('canvas');
@@ -89,15 +234,22 @@ function hasWebGL() {
   }
 }
 
-function heroFallback() {
-  heroEl.classList.add('is-static', 'no-webgl');
-  overlay.setStatic();
-  refreshScroll();
+function fallback() {
+  app.classList.add('no-webgl', 'is-dealt', 'has-hand');
 }
 
-async function initHero() {
-  const canvas = heroEl.querySelector<HTMLCanvasElement>('.hero__canvas')!;
-  if (!hasWebGL()) return heroFallback();
+let dealtShown = false;
+let handShown = false;
+function onFrame(dealT: number) {
+  const dealt = dealT >= DEAL.end - 0.5;
+  if (dealt !== dealtShown) app.classList.toggle('is-dealt', (dealtShown = dealt));
+  const handOn = dealT >= DEAL.handIn;
+  if (handOn !== handShown) app.classList.toggle('has-hand', (handShown = handOn));
+}
+
+async function initScene() {
+  const canvas = $<HTMLCanvasElement>('.stage');
+  if (!hasWebGL()) return fallback();
   try {
     const { HeroScene } = await import('./hero/scene');
     scene = await HeroScene.create({
@@ -106,45 +258,35 @@ async function initHero() {
       staticMode: reduced,
       accent: site.accent,
       background: site.background,
-      deal: heroContent.deal,
-      projectFaces: heroContent.deal.board.flatMap((code, i) =>
-        projects[i] ? [{ card: parseCard(code), street: heroContent.boardStreets[i] ?? '', title: shown(projects[i].title) }] : [],
-      ),
-      holeFaces: heroContent.deal.hole.flatMap((code, i) => {
-        const l = heroContent.holeLinks[i];
-        return l ? [{ card: parseCard(code), street: heroContent.holeStreet, title: l.label, label: `${l.detail} ↗` }] : [];
-      }),
+      dealt: cards.map((c) => parseCard(c.code)),
+      faces: cards.map((c) => ({ card: parseCard(c.code), street: c.street, title: c.face, label: c.street })),
       onCardClick: (i) => {
-        play('click');
-        overlay.focus(i === overlay.getFocus() ? -1 : i);
+        if (i >= 0) void open(i, dock.querySelector<HTMLElement>(`[data-card="${i}"]`));
+        else if (focused >= 0) void close();
       },
-      onHoleClick: (i) => {
-        const l = heroContent.holeLinks[i];
-        if (l) window.open(l.url, '_blank', 'noopener,noreferrer');
-      },
+      onFlipped,
+      onHover: (i) => dock.querySelectorAll('.dock__btn').forEach((b, j) => b.classList.toggle('is-hover', j === i)),
       onSound: (kind) => play(kind),
-      onFrame: (p, dealT) => overlay.update(p, dealT),
+      onFrame,
     });
   } catch (e) {
-    console.error('[hero]', e);
-    return heroFallback();
+    console.error('[scene]', e);
+    return fallback();
   }
   const s = scene;
-  s.setProgress(heroP);
-  // The overlay owns flip state; the scene animates it.
-  overlay.onFocus = (i) => s.setFocus(i);
-  overlay.onRedeal = () => s.redeal();
-  if (overlay.getFocus() >= 0) s.setFocus(overlay.getFocus());
   canvas.classList.add('is-ready');
-  deal.then((d) => s.setSimulation(d)).catch(() => {});
-
-  // Only render while the hero is on screen (the scene also pauses when the tab is hidden).
-  new IntersectionObserver(([e]) => s.setActive(e.isIntersecting), { rootMargin: '100px 0px' }).observe(heroEl);
+  if (focused >= 0) {
+    layoutCard();
+    s.setFocus(focused);
+  }
 
   let t = 0;
   new ResizeObserver(() => {
     clearTimeout(t);
-    t = window.setTimeout(() => s.resize(), 80);
+    t = window.setTimeout(() => {
+      s.resize();
+      if (focused >= 0) layoutCard();
+    }, 60);
   }).observe(canvas);
 
   if (!lite && !reduced) {
@@ -154,26 +296,14 @@ async function initHero() {
       { passive: true },
     );
   }
+
+  $('[data-redeal]').addEventListener('click', () => {
+    if (focused >= 0) void close();
+    dealtShown = handShown = false;
+    app.classList.remove('is-dealt', 'has-hand');
+    s.redeal();
+  });
 }
 
-requestAnimationFrame(() => setTimeout(initHero, 0));
-
-/* 5. Below-the-fold sections load their code only when you get close */
-function lazy(selector: string, load: () => Promise<unknown>) {
-  const el = document.querySelector(selector);
-  if (!el) return;
-  const io = new IntersectionObserver(
-    (entries) => {
-      if (!entries.some((e) => e.isIntersecting)) return;
-      io.disconnect();
-      load()
-        .then(() => refreshScroll())
-        .catch((e) => console.error(`[lazy ${selector}]`, e));
-    },
-    { rootMargin: '800px 0px' },
-  );
-  io.observe(el);
-}
-
-lazy('#projects', () => import('./sections/previews').then((m) => m.initPreviews({ reduced })));
-lazy('#cp', () => import('./sections/codeforces').then((m) => m.initCodeforces({ reduced })));
+if (reduced) app.classList.add('is-reduced');
+requestAnimationFrame(() => setTimeout(initScene, 0));

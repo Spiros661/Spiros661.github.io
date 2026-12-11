@@ -1,10 +1,6 @@
 /**
  * ALL geometry, materials and lights for the hero live here.
- *
- * Today everything is procedural (cards drawn onto a canvas texture atlas).
- * Phase 2 swap: replace `createCards()` with a version that loads a baked .glb via
- * `loadModel()` below and returns the same `CardSet` shape. scene.ts only talks to
- * the interfaces exported from this file, so it doesn't need to change.
+ * Everything is procedural: cards are drawn onto one canvas texture atlas.
  */
 import * as THREE from 'three';
 
@@ -12,9 +8,8 @@ import * as THREE from 'three';
 
 /** Card size in world units (poker ratio 2.5 : 3.5). */
 export const CARD = { w: 0.64, h: 0.896 } as const;
-export const FLOOR_Y = -1.25;
 
-/** 52 faces in rows 0-3, the back at (13, 0), project faces in row 4. */
+/** 52 faces in rows 0-3, the back at (13, 0), custom (topic) faces in row 4. */
 const ATLAS = { cols: 14, rows: 5, backCol: 13, projectRow: 4 } as const;
 /** Card ids ≥ PROJECT_FACE draw a project face: id = PROJECT_FACE + board index. */
 export const PROJECT_FACE = 52;
@@ -303,17 +298,18 @@ export function createCardAtlas(
 
 export interface CardSet {
   mesh: THREE.InstancedMesh;
-  uniforms: { uDissolve: THREE.IUniform<number> };
+  /** Per-instance 0..1: how far each card is dimmed (cards behind an opened one). Set .needsUpdate after writing. */
+  dim: THREE.InstancedBufferAttribute;
   dispose(): void;
 }
 
 /**
  * A card = two back-to-back quads in ONE geometry (front faces +z, back faces -z).
- * Per-instance attributes tell the shader which atlas cell to show and give each card
- * a random seed for the dissolve noise. The material is a normal MeshStandardMaterial
- * (so lighting is real) patched with `onBeforeCompile` to read the atlas + dissolve.
+ * Per-instance attributes tell the shader which atlas cell to show and how dimmed the
+ * card is. The material is a normal MeshStandardMaterial (so lighting is real),
+ * patched with `onBeforeCompile` to read the atlas.
  */
-export function createCards(faces: number[], atlas: THREE.Texture, accent: THREE.Color): CardSet {
+export function createCards(faces: number[], atlas: THREE.Texture): CardSet {
   const front = new THREE.PlaneGeometry(CARD.w, CARD.h);
   front.translate(0, 0, 0.0015);
   const back = new THREE.PlaneGeometry(CARD.w, CARD.h);
@@ -323,7 +319,6 @@ export function createCards(faces: number[], atlas: THREE.Texture, accent: THREE
   const geo = mergeQuads(front, back);
   const count = faces.length;
   const cell = new Float32Array(count * 2);
-  const seed = new Float32Array(count);
   faces.forEach((card, i) => {
     if (card >= PROJECT_FACE) {
       cell[i * 2] = card - PROJECT_FACE;
@@ -332,16 +327,15 @@ export function createCards(faces: number[], atlas: THREE.Texture, accent: THREE
       cell[i * 2] = card >> 2; // column = rank
       cell[i * 2 + 1] = ATLAS.rows - 1 - (card & 3); // row (flipped: texture v=0 is the bottom)
     }
-    seed[i] = ((i * 0.6180339887) % 1) * 0.999;
   });
   geo.setAttribute('aCell', new THREE.InstancedBufferAttribute(cell, 2));
-  geo.setAttribute('aSeed', new THREE.InstancedBufferAttribute(seed, 1));
+  const dim = new THREE.InstancedBufferAttribute(new Float32Array(count), 1);
+  dim.setUsage(THREE.DynamicDrawUsage);
+  geo.setAttribute('aDim', dim);
 
   const uniforms = {
     uAtlas: { value: atlas },
     uGrid: { value: new THREE.Vector2(ATLAS.cols, ATLAS.rows) },
-    uDissolve: { value: 0 },
-    uAccent: { value: accent },
   };
 
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.48, metalness: 0, alphaTest: 0.5 });
@@ -354,62 +348,39 @@ export function createCards(faces: number[], atlas: THREE.Texture, accent: THREE
         attribute float aSide;
         attribute vec2 aUv;
         attribute vec2 aCell;
-        attribute float aSeed;
+        attribute float aDim;
         uniform vec2 uGrid;
         varying vec2 vAtlasUv;
-        varying vec2 vLocalUv;
-        varying float vSeed;`,
+        varying float vDim;`,
       )
       .replace(
         '#include <begin_vertex>',
         /* glsl */ `#include <begin_vertex>
         vec2 cellIdx = aSide > 0.5 ? vec2(${ATLAS.backCol}.0, ${ATLAS.rows - 1}.0) : aCell;
         vAtlasUv = (cellIdx + aUv) / uGrid;
-        vLocalUv = aUv;
-        vSeed = aSeed;`,
+        vDim = aDim;`,
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
         /* glsl */ `#include <common>
         uniform sampler2D uAtlas;
-        uniform float uDissolve;
-        uniform vec3 uAccent;
         varying vec2 vAtlasUv;
-        varying vec2 vLocalUv;
-        varying float vSeed;
-        float hash12(vec2 p) {
-          vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-          p3 += dot(p3, p3.yzx + 33.33);
-          return fract((p3.x + p3.y) * p3.z);
-        }
-        float vnoise(vec2 p) {
-          vec2 i = floor(p), f = fract(p);
-          vec2 u = f * f * (3.0 - 2.0 * f);
-          return mix(mix(hash12(i), hash12(i + vec2(1.0, 0.0)), u.x),
-                     mix(hash12(i + vec2(0.0, 1.0)), hash12(i + vec2(1.0, 1.0)), u.x), u.y);
-        }`,
+        varying float vDim;`,
       )
       .replace(
         '#include <map_fragment>',
         /* glsl */ `
-        diffuseColor *= texture2D(uAtlas, vAtlasUv);
-        float dEdge = 0.0;
-        float dLocal = clamp(uDissolve * 1.4 - vSeed * 0.4, 0.0, 1.0);
-        if (dLocal > 0.0) {
-          float dn = vnoise(vLocalUv * vec2(7.0, 9.8) + vSeed * 17.0) * 0.8 + hash12(floor(vLocalUv * 90.0) + vSeed) * 0.2;
-          float thr = dLocal * 1.08 - 0.04;
-          if (dn < thr) discard;
-          dEdge = 1.0 - smoothstep(0.0, 0.05, dn - thr);
-        }`,
+        diffuseColor *= texture2D(uAtlas, vAtlasUv);`,
       )
       .replace(
-        '#include <emissivemap_fragment>',
-        /* glsl */ `#include <emissivemap_fragment>
-        totalEmissiveRadiance += uAccent * dEdge * 2.0;`,
+        '#include <opaque_fragment>',
+        // Dim after lighting (in linear space), so dimmed cards really fall into the dark.
+        /* glsl */ `outgoingLight *= mix(1.0, 0.04, vDim);
+        #include <opaque_fragment>`,
       );
   };
-  mat.customProgramCacheKey = () => 'card-atlas-v1';
+  mat.customProgramCacheKey = () => 'card-atlas-v3';
 
   const mesh = new THREE.InstancedMesh(geo, mat, count);
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -417,7 +388,7 @@ export function createCards(faces: number[], atlas: THREE.Texture, accent: THREE
 
   return {
     mesh,
-    uniforms,
+    dim,
     dispose() {
       geo.dispose();
       mat.dispose();
@@ -455,125 +426,6 @@ function mergeQuads(a: THREE.BufferGeometry, b: THREE.BufferGeometry): THREE.Buf
   return geo;
 }
 
-/* ── Particles (Monte Carlo paths) ──────────────────────────────────────── */
-
-export interface ParticleSet {
-  points: THREE.Points;
-  uniforms: {
-    uMorph: THREE.IUniform<number>;
-    uFlatten: THREE.IUniform<number>;
-    uOpacity: THREE.IUniform<number>;
-    uTime: THREE.IUniform<number>;
-    uPixelRatio: THREE.IUniform<number>;
-  };
-  /** Rewrites start positions (on the dealt cards). Call when the card layout changes. */
-  setStarts(starts: Float32Array): void;
-  dispose(): void;
-}
-
-/**
- * One THREE.Points object = one draw call for every particle.
- * `position` = where the particle starts (on a dealt card), `aTarget` = its spot on a
- * Monte Carlo path. The vertex shader morphs between the two on the GPU.
- */
-export function createParticles(
-  starts: Float32Array,
-  targets: Float32Array,
-  kinds: Float32Array,
-  colors: { base: THREE.Color; accent: THREE.Color },
-  pointSize: number,
-): ParticleSet {
-  const count = kinds.length;
-  const geo = new THREE.BufferGeometry();
-  const startAttr = new THREE.BufferAttribute(starts, 3);
-  geo.setAttribute('position', startAttr);
-  geo.setAttribute('aTarget', new THREE.BufferAttribute(targets, 3));
-  geo.setAttribute('aKind', new THREE.BufferAttribute(kinds, 1));
-  const rand = new Float32Array(count);
-  for (let i = 0; i < count; i++) rand[i] = Math.random();
-  geo.setAttribute('aRand', new THREE.BufferAttribute(rand, 1));
-
-  const uniforms = {
-    uMorph: { value: 0 },
-    uFlatten: { value: 0 },
-    uOpacity: { value: 0 },
-    uTime: { value: 0 },
-    uPixelRatio: { value: 1 },
-    uSize: { value: pointSize },
-    uFloorY: { value: FLOOR_Y },
-    uColor: { value: colors.base },
-    uAccent: { value: colors.accent },
-  };
-
-  const mat = new THREE.ShaderMaterial({
-    uniforms,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    vertexShader: /* glsl */ `
-      uniform float uMorph, uFlatten, uTime, uSize, uPixelRatio, uOpacity, uFloorY;
-      attribute vec3 aTarget;
-      attribute float aRand;
-      attribute float aKind;
-      varying float vAlpha;
-      varying float vKind;
-      void main() {
-        float t = clamp((uMorph - aRand * 0.35) / 0.65, 0.0, 1.0);
-        float e = t * t * (3.0 - 2.0 * t);
-        vec3 p = mix(position, aTarget, e);
-        float mid = sin(e * 3.14159);
-        p += vec3(sin(aRand * 40.0 + uTime * 0.6), cos(aRand * 53.0 + uTime * 0.5), sin(aRand * 71.0 + uTime * 0.4)) * 0.45 * mid;
-        p.y = mix(p.y, uFloorY + 0.002, uFlatten);
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mv;
-        float size = uSize * (aKind > 0.5 ? 1.7 : 1.0);
-        gl_PointSize = max(1.0, size * uPixelRatio / -mv.z);
-        vAlpha = uOpacity * (aKind > 0.5 ? 0.95 : 0.28 + 0.3 * aRand);
-        vKind = aKind;
-      }`,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uColor, uAccent;
-      varying float vAlpha;
-      varying float vKind;
-      void main() {
-        float d = length(gl_PointCoord - 0.5);
-        if (d > 0.5) discard;
-        float a = smoothstep(0.5, 0.05, d) * vAlpha;
-        gl_FragColor = vec4(mix(uColor, uAccent, vKind) * a, a);
-        #include <colorspace_fragment>
-      }`,
-  });
-
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-
-  return {
-    points,
-    uniforms,
-    setStarts(s) {
-      startAttr.array.set(s);
-      startAttr.needsUpdate = true;
-    },
-    dispose() {
-      geo.dispose();
-      mat.dispose();
-    },
-  };
-}
-
-/* ── Grid floor ─────────────────────────────────────────────────────────── */
-
-export function createGridFloor(color: THREE.Color): THREE.GridHelper {
-  const grid = new THREE.GridHelper(18, 36, color, color);
-  grid.position.y = FLOOR_Y;
-  const m = grid.material as THREE.LineBasicMaterial;
-  m.transparent = true;
-  m.opacity = 0;
-  m.depthWrite = false;
-  grid.visible = false;
-  return grid;
-}
-
 /* ── Lighting ───────────────────────────────────────────────────────────── */
 
 /** Soft key light + cool rim light + low ambient fill. Mobile drops the rim. */
@@ -587,33 +439,6 @@ export function createLights(lite: boolean): THREE.Object3D[] {
   const fill = new THREE.DirectionalLight(0xffffff, 0.35);
   fill.position.set(-3, -1, 4);
   return [hemi, key, rim, fill];
-}
-
-/* ── Phase 2: baked glTF models ─────────────────────────────────────────── */
-
-/**
- * Loads a baked, meshopt-compressed .glb from /public/models.
- * Not used yet. In phase 2, call this from a new `createCards()` and keep the
- * same `CardSet` return shape (see README → "Phase 2: Blender → glTF").
- */
-export async function loadModel(url: string): Promise<THREE.Group> {
-  const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
-    import('three/addons/loaders/GLTFLoader.js'),
-    import('three/addons/libs/meshopt_decoder.module.js'),
-  ]);
-  const loader = new GLTFLoader();
-  loader.setMeshoptDecoder(MeshoptDecoder);
-  const gltf = await loader.loadAsync(url);
-  gltf.scene.traverse((o) => {
-    const mesh = o as THREE.Mesh;
-    if (mesh.isMesh) {
-      // Baked lighting lives in the texture: use an unlit material so it isn't lit twice.
-      const old = mesh.material as THREE.MeshStandardMaterial;
-      mesh.material = new THREE.MeshBasicMaterial({ map: old.map ?? null });
-      old.dispose();
-    }
-  });
-  return gltf.scene;
 }
 
 /* ── Dust motes (cheap depth of field) ──────────────────────────────────── */
